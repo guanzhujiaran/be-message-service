@@ -10,6 +10,12 @@
 官方 / 预约 / 充电抽奖与第三方抽奖动态是**两个独立命名空间**（id 语义、卡片形态都不同），
 因此不聚合：``site`` 只出抽奖卡片，``site_third`` 只出第三方动态卡片（2.71.0）。
 
+2.72.0 起改为**服务端分页**（``page`` / ``page_size`` + ``total``），热门榜可以翻到
+20 名之后：``site`` / ``site_third`` 用 ``COUNT(DISTINCT bizId)`` 作总数、浏览记录
+聚合查询加 ``offset/limit``；``bili`` 由 crawler ``GetTopLotteryByParticipants``
+（offset/limit + total）直接分页。卡片回捞失败的项仍剔除，因此当前页条数可能少于
+``page_size``（total 不因此变化）。
+
 各口径均再附 ``TInteractionStat`` 的累计浏览 / 点赞 / 收藏与评论系统实时评论数。
 抽奖本体在 be-bilibili-crawler，本服务**不落库抽奖内容**：site 口径经
 ``GetLotteryDetailList`` 按热度 id 批量回捞卡片，site_third 口径经
@@ -44,26 +50,29 @@ class HotLotteryService:
 
     @staticmethod
     async def list_hot_lotteries(
-        session: AsyncSession, *, window_days: int, limit: int
-    ) -> list[HotLotteryItem]:
-        """按窗口内去重浏览人数返回热门抽奖排行榜（官方 / 预约 / 充电）。
+        session: AsyncSession, *, window_days: int, page: int, page_size: int
+    ) -> tuple[list[HotLotteryItem], int]:
+        """按窗口内去重浏览人数返回热门抽奖排行榜（官方 / 预约 / 充电）的一页。
 
         Args:
             session: 异步会话。
             window_days: 浏览记录统计窗口（天）。
-            limit: 返回条数上限。
+            page: 页码（从 1 开始）。
+            page_size: 每页条数。
 
         Returns:
-            热门抽奖榜单项（可能为空列表：窗口内无任何抽奖浏览记录，或卡片全部取不到）。
+            ``(当前页榜单, 符合口径的总条数)``。窗口内无浏览记录时为 ``([], 0)``；
+            卡片取不到的项被剔除，因此当前页条数可能少于 ``page_size``。
         """
-        recent_viewers = await HotLotteryService._recent_viewer_map(
+        recent_viewers, total = await HotLotteryService._recent_viewer_page(
             session,
             InteractionBizTypeEnum.LOTTERY,
             window_days=window_days,
-            limit=limit,
+            offset=(page - 1) * page_size,
+            page_size=page_size,
         )
         if not recent_viewers:
-            return []
+            return [], total
         biz_ids = list(recent_viewers)
 
         # 卡片内容：一次批量向 crawler 只读查询服务取数（2.67.0；弱依赖 —— 取不到
@@ -74,32 +83,34 @@ class HotLotteryService:
             for biz_id in biz_ids
             if (card := cards_index.value_of(biz_id)) is not None
         }
-        return await HotLotteryService._assemble(
+        items = await HotLotteryService._assemble(
             session,
             InteractionBizTypeEnum.LOTTERY,
             biz_ids,
             recent_viewers,
             cards,
         )
+        return items, total
 
     @staticmethod
     async def list_hot_others_lot_dyn_lotteries(
-        session: AsyncSession, *, window_days: int, limit: int
-    ) -> list[HotLotteryItem]:
-        """按窗口内去重浏览人数返回热门第三方抽奖动态榜（2.71.0）。
+        session: AsyncSession, *, window_days: int, page: int, page_size: int
+    ) -> tuple[list[HotLotteryItem], int]:
+        """按窗口内去重浏览人数返回热门第三方抽奖动态榜的一页（2.71.0）。
 
         与 ``list_hot_lotteries`` 完全同构，唯一差异是资源类型
         ``others_lot_dyn``（bizId = B 站动态 dynId）与卡片回捞接口
         （``GetOthersLotDynDetailList``）。
         """
-        recent_viewers = await HotLotteryService._recent_viewer_map(
+        recent_viewers, total = await HotLotteryService._recent_viewer_page(
             session,
             InteractionBizTypeEnum.OTHERS_LOT_DYN,
             window_days=window_days,
-            limit=limit,
+            offset=(page - 1) * page_size,
+            page_size=page_size,
         )
         if not recent_viewers:
-            return []
+            return [], total
         biz_ids = list(recent_viewers)
 
         cards_index = await get_crawler_query_client().get_others_lot_dyn_cards(
@@ -110,33 +121,34 @@ class HotLotteryService:
             for biz_id in biz_ids
             if (card := cards_index.value_of(biz_id)) is not None
         }
-        return await HotLotteryService._assemble(
+        items = await HotLotteryService._assemble(
             session,
             InteractionBizTypeEnum.OTHERS_LOT_DYN,
             biz_ids,
             recent_viewers,
             cards,
         )
+        return items, total
 
     @staticmethod
     async def list_bili_hot_lotteries(
-        session: AsyncSession, *, limit: int
-    ) -> list[HotLotteryItem]:
-        """按爬虫抓取时的 B 站参与人数返回进行中的热门抽奖（降序）。
+        session: AsyncSession, *, page: int, page_size: int
+    ) -> tuple[list[HotLotteryItem], int]:
+        """按爬虫抓取时的 B 站参与人数返回进行中热门抽奖的一页（降序）。
 
-        数据源为 crawler 只读查询服务的 ``GetTopLotteryByParticipants``：
-        仅 status=unfinished 且未过开奖时间的官方 / 预约 / 充电抽奖，
-        按 ``lotdata.participants``（抓取时快照，可能非实时）降序；
-        本服务只补本站累计计数 / 评论数。
+        数据源为 crawler 只读查询服务的 ``GetTopLotteryByParticipants``
+        （2.72.0 起支持 offset/limit 与 total）：仅 status=unfinished 且未过开奖
+        时间的官方 / 预约 / 充电抽奖，按 ``lotdata.participants``（抓取时快照，
+        可能非实时）降序；本服务只补本站累计计数 / 评论数。
         """
-        cards_list = (
+        cards_list, total = (
             await get_crawler_query_client().get_top_lottery_cards_by_participants(
-                limit
+                limit=page_size, offset=(page - 1) * page_size
             )
         )
         if not cards_list:
-            return []
-        # crawler 已按 participants 排序；这里按卡片 raw 兜底排序并截断
+            return [], total
+        # crawler 已按 participants 排序；这里按卡片 raw 兜底排序（同页内保持稳定）
         cards_list.sort(
             key=lambda card: (
                 card.raw.participants or 0,
@@ -145,45 +157,61 @@ class HotLotteryService:
             reverse=True,
         )
         cards = {int(card.raw.lottery_id): card for card in cards_list}
-        biz_ids = list(cards)[:limit]
-        return await HotLotteryService._assemble(
+        biz_ids = list(cards)
+        items = await HotLotteryService._assemble(
             session, InteractionBizTypeEnum.LOTTERY, biz_ids, {}, cards
         )
+        return items, total
 
     @staticmethod
-    async def _recent_viewer_map(
+    async def _recent_viewer_page(
         session: AsyncSession,
         biz_type: InteractionBizTypeEnum,
         *,
         window_days: int,
-        limit: int,
-    ) -> dict[int, int]:
-        """窗口内浏览记录聚合：``{bizId: 去重浏览人数}``（降序，最多 limit 条）。
+        offset: int,
+        page_size: int,
+    ) -> tuple[dict[int, int], int]:
+        """窗口内浏览记录分页聚合：``({bizId: 去重浏览人数}, 符合口径的资源总数)``。
 
         每用户每资源一行（2.42.0 起），``COUNT(*)`` 即人数；``lastViewAt >= since``
         等价于「窗口内至少访问过一次」。时间边界按服务端本地时区计算，与库内
         TIMESTAMP 直接比较（与汇总类接口一致）。
+
+        ``total`` 用 ``COUNT(DISTINCT bizId)`` 统计资源数（不是浏览记录行数），
+        与 ``GROUP BY bizId`` 的行数口径一致，供前端渲染页码。
         """
         since = datetime.now() - timedelta(days=window_days)
+        conditions = (
+            col(TInteractionViewLog.bizType) == biz_type,
+            col(TInteractionViewLog.lastViewAt) >= since,
+        )
+        total = int(
+            (
+                await session.exec(
+                    select(
+                        func.count(func.distinct(col(TInteractionViewLog.bizId)))
+                    ).where(*conditions)
+                )
+            ).one()
+        )
         rows = (
             await session.exec(
                 select(
                     col(TInteractionViewLog.bizId),
                     func.count(),
                 )
-                .where(
-                    col(TInteractionViewLog.bizType) == biz_type,
-                    col(TInteractionViewLog.lastViewAt) >= since,
-                )
+                .where(*conditions)
                 .group_by(col(TInteractionViewLog.bizId))
                 .order_by(
                     func.count().desc(),
                     col(TInteractionViewLog.bizId).asc(),
                 )
-                .limit(limit)
+                .offset(offset)
+                .limit(page_size)
             )
         ).all()
-        return {int(biz_id): int(count) for biz_id, count in rows}
+        return {int(biz_id): int(count) for biz_id, count in rows}, total
 
     @staticmethod
     async def _assemble(

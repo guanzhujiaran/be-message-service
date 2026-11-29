@@ -287,13 +287,14 @@ app = FastAPI(
 # ==================== 统一异常响应格式 ====================
 # 所有异常（认证 / 权限 / 参数校验等）统一包装为 {code, msg, data} 形式，
 # 与业务接口一致，避免 FastAPI 默认的 {"detail": ...} 破坏前端契约。
-# 未登录等认证异常使用 B 站官方约定业务码 -101，HTTP 状态码恒为 200
-# （详见 docs/response-code-design.md）。统一由 bili_common 处理。
+# 未登录等认证异常使用 B 站官方约定业务码 -101，业务类 4xx（含未登录 / 无权限 /
+# 参数非法 / 资源不存在）对外**恒为 HTTP 200**；只有 5xx 真报错才保留状态码并推送
+# pushme 告警（详见 docs/response-code-design.md §8）。统一由 bili_common 处理。
 register_exception_handlers(app)
 
 # ==================== HTTP 状态码归一化中间件 ====================
-# 把「HTTP 200 但 body.code 为 HTTP 语义码（400~599）」的正常 return 响应
-# 改写为对应 HTTP 状态码，与异常处理器路径保持一致。
+# 把「HTTP 200 但 body.code 为 5xx」的正常 return 响应改写为 5xx 并推送告警；
+# 4xx 与业务码保持 200，与异常处理器路径保持一致。
 add_error_status_middleware(app)
 
 
