@@ -72,6 +72,24 @@ async def _notify_reject(
     )
 
 
+async def _notify_approve(operator_mid: int, topic: TMomentTopic) -> None:
+    """弱依赖：审核通过站内系统通知创建者（2.71.0，补「通过不通知」缺口）。"""
+    from app.models.enums import AuditNoticeOutcomeEnum
+    from app.services.audit.notify import send_audit_result_notice
+
+    try:
+        await send_audit_result_notice(
+            topic.creatorMid,
+            subject_label="话题",
+            resource_id=topic.topicId,
+            outcome=AuditNoticeOutcomeEnum.APPROVED,
+            jump_url="/app/moment/topics",
+            creator_mid=operator_mid,
+        )
+    except Exception as e:
+        logger.warning(f"话题过审通知投递失败（弱依赖）: {e}")
+
+
 def _new_session():
     from app.core.database import new_session
 
@@ -140,7 +158,7 @@ class MomentTopicAuditService:
         operator_mid: int,
         remark: str | None = None,
     ) -> MomentTopicAuditItem:
-        """审核通过：auditStatus→normal + pubTime=now()；**不发通知**。"""
+        """审核通过：auditStatus→normal + pubTime=now()；通知创建者（2.71.0）。"""
         topic = (
             await session.exec(
                 select(TMomentTopic).where(col(TMomentTopic.topicId) == topic_id)
@@ -159,6 +177,8 @@ class MomentTopicAuditService:
         await session.commit()
         await session.refresh(topic)
         logger.info(f"管理员 {operator_mid} 审核通过话题 topicId={topic_id}")
+        # 弱依赖：审核通过通知创建者（独立会话，失败不影响审核结果）
+        await _notify_approve(operator_mid, topic)
         briefs = (
             await PptrUser.get_many([topic.creatorMid])
             if topic.creatorMid

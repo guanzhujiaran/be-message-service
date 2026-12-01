@@ -19,7 +19,12 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.db import CommentAt, CommentContent, CommentIndex, CommentSubject
-from app.models.enums import NotifyLevelEnum, ResourceAuditStatusEnum
+from app.models.enums import (
+    AuditNoticeOutcomeEnum,
+    NotifyLevelEnum,
+    ResourceAuditStatusEnum,
+)
+from app.services.audit.notify import send_audit_result_notice
 from app.models.schemas import (
     CommentAuditItem,
     CommentSourceResp,
@@ -151,6 +156,10 @@ class CommentAdminService:
                 elif state == ResourceAuditStatusEnum.NORMAL:
                     await CommentAdminService._resend_interact_notify(
                         session, rpid, row
+                    )
+                    # 审核通过 / 恢复：额外给作者发系统通知（2.71.0）
+                    await CommentAdminService._notify_approved(
+                        session, rpid, row, prev_state, operator_mid
                     )
             except Exception as e:
                 logger.warning(f"评论状态变更通知投递失败（弱依赖）: {e}")
@@ -318,6 +327,36 @@ class CommentAdminService:
             title="评论已被下架",
             content="\n".join(lines),
             level=NotifyLevelEnum.IMPORTANT,
+            jump_url=source.url or source.external_url,
+            creator_mid=operator_mid,
+        )
+
+    @staticmethod
+    async def _notify_approved(
+        session: AsyncSession,
+        rpid: int,
+        row: CommentIndex,
+        prev_state: ResourceAuditStatusEnum,
+        operator_mid: int,
+    ) -> None:
+        """审核通过 / 恢复 → 站内系统通知作者（2.71.0）。
+
+        覆盖原 D6「通过不通知」取舍：审核状态变更必须让作者感知结果；
+        从 HIDDEN 恢复记为「已恢复展示」，其余（AUDITING/REJECTED→NORMAL）记为「审核通过」。
+        """
+        source = build_comment_source(row.oid, row.type, rpid)
+        excerpt = await CommentAdminService._load_excerpt(session, rpid)
+        outcome = (
+            AuditNoticeOutcomeEnum.RESTORED
+            if prev_state is ResourceAuditStatusEnum.HIDDEN
+            else AuditNoticeOutcomeEnum.APPROVED
+        )
+        await send_audit_result_notice(
+            row.mid,
+            subject_label="评论",
+            resource_id=rpid,
+            outcome=outcome,
+            excerpt=summarize_text(excerpt) if excerpt else None,
             jump_url=source.url or source.external_url,
             creator_mid=operator_mid,
         )

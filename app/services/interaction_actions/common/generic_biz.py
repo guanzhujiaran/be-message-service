@@ -211,7 +211,8 @@ class GenericResourceBiz(BaseBiz):
         return 0
 
     async def hide(self, *, operator_mid: int = 0, **kwargs) -> None:
-        """双层处置：① 本地 Feed 退出（立即生效）② RPC 通知归属服务下架（弱依赖）。"""
+        """双层处置：① 本地 Feed 退出（立即生效）② RPC 通知归属服务下架（弱依赖）
+        ③ 站内通知作者（2.71.0，审核状态变为 hidden 必须告知作者）。"""
         feed = (
             await self.session.exec(
                 select(TResourceFeed).where(
@@ -237,6 +238,46 @@ class GenericResourceBiz(BaseBiz):
             logger.warning(
                 f"举报处置 RPC 失败（资源层降级）: {self.biz_type!r}/{self.biz_id}"
             )
+
+        await self._notify_hidden(operator_mid, reason=kwargs.get("reason"))
+
+    async def _notify_hidden(self, operator_mid: int, reason: str | None = None) -> None:
+        """弱依赖：下架后站内通知作者（失败仅告警，不影响处置结果）。"""
+        from app.models.enums import AuditNoticeOutcomeEnum
+        from app.services.audit.notify import send_audit_result_notice
+
+        author_mid = await self._load_author_mid()
+        if not author_mid:
+            return
+
+        subject_label = {
+            InteractionBizTypeEnum.RPA_ACTION: "动作",
+            InteractionBizTypeEnum.RPA_WORKFLOW: "工作流",
+            InteractionBizTypeEnum.RPA_PLUGIN: "插件",
+            InteractionBizTypeEnum.LOTTERY: "抽奖",
+        }.get(self.biz_type, "内容")
+        jump_url = (
+            "/app/rpa-browser/community"
+            if self.biz_type
+            in (
+                InteractionBizTypeEnum.RPA_ACTION,
+                InteractionBizTypeEnum.RPA_WORKFLOW,
+                InteractionBizTypeEnum.RPA_PLUGIN,
+            )
+            else None
+        )
+        try:
+            await send_audit_result_notice(
+                author_mid,
+                subject_label=subject_label,
+                resource_id=self.biz_id,
+                outcome=AuditNoticeOutcomeEnum.HIDDEN,
+                reason=reason or "违反社区规范",
+                jump_url=jump_url,
+                creator_mid=operator_mid,
+            )
+        except Exception as e:
+            logger.warning(f"下架通知投递失败（弱依赖）: {e}")
 
     # ==================== 审核（RPA 系列经 RPC 对接发布审批单）====================
     # 通用基类被 lottery 与 rpa_* 共享：仅 RPA 系列(rpa_action/rpa_workflow/rpa_tag)

@@ -452,10 +452,11 @@ class DynamicBiz(BaseBiz):
 
     @biz_action(acl=[InteractionAclScopeEnum.AUDITOR_ONLY], require_resource=False)
     async def audit_approve(self, remark: str | None = None):
-        """审核通过：auditStatus→normal + pubTime=now()；写 AuditLog；FORWARD 源 +1。"""
+        """审核通过：auditStatus→normal + pubTime=now()；写 AuditLog；FORWARD 源 +1；通知作者。"""
         from app.services.moment.moment_audit import (
             _build_audit_log,
             _get_any,
+            _notify_approve,
             _safe_author_brief,
             _sync_resource_feed,
             _to_audit_item,
@@ -492,6 +493,9 @@ class DynamicBiz(BaseBiz):
         await self.session.commit()
         await self.session.refresh(dyn)
         logger.info(f"管理员 {self.actor_mid} 审核通过动态 dynId={self.biz_id}")
+        # 弱依赖：审核状态实际变化（非 NORMAL → NORMAL）才通知，重复通过不重复打扰
+        if from_status is not ResourceAuditStatusEnum.NORMAL:
+            await _notify_approve(self.actor_mid, dyn)
         author = await _safe_author_brief(dyn.mid)
         return _to_audit_item(dyn, author)
 

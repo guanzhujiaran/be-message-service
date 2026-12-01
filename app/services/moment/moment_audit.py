@@ -210,6 +210,27 @@ def _EventReportReq_for_reject(operator_mid: int, dyn: TMoment, reject_reason: s
     )
 
 
+async def _notify_approve(operator_mid: int, dyn: TMoment) -> None:
+    """弱依赖：审核通过站内系统通知作者（2.71.0，补 D6「通过不通知」缺口）。
+
+    独立会话投递（`send_to_user` 内部自带事务与异常兜底），失败不影响审核主事务。
+    """
+    from app.models.enums import AuditNoticeOutcomeEnum
+    from app.services.audit.notify import send_audit_result_notice
+
+    try:
+        await send_audit_result_notice(
+            dyn.mid,
+            subject_label="动态",
+            resource_id=dyn.dynId,
+            outcome=AuditNoticeOutcomeEnum.APPROVED,
+            jump_url=f"/app/moment-detail/{dyn.dynId}",
+            creator_mid=operator_mid,
+        )
+    except Exception as e:
+        logger.warning(f"动态过审通知投递失败（弱依赖）: {e}")
+
+
 def _new_session():
     """取 be-message 主库独立会话（事件落库用，避免在审核事务内提交事件）。"""
     from app.core.database import new_session

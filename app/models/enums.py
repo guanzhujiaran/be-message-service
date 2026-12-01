@@ -268,6 +268,22 @@ class ResourceAuditStatusEnum(IntEnumAutoDoc):
     DELETED = 5
 
 
+class AuditNoticeOutcomeEnum(StrEnum):
+    """审核结果站内通知的结果类型（统一文案用，2.71.0）。
+
+    与 `ResourceAuditStatusEnum` 的映射约定：
+    - `APPROVED`  ← 任一状态 → NORMAL（首次通过）
+    - `RESTORED`  ← HIDDEN / REJECTED → NORMAL（下架后恢复）
+    - `REJECTED`  ← 任一状态 → REJECTED
+    - `HIDDEN`    ← 任一状态 → HIDDEN（下架 / 举报处置）
+    """
+
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    HIDDEN = "hidden"
+    RESTORED = "restored"
+
+
 # 互动资源类型枚举（`InteractionBizTypeEnum`）与互动操作枚举（`InteractionActionTypeEnum`）
 # 已从本文件移除（不再 re-export），使用方直接从 `bili_common.models` 导入；
 # 举报枚举（`ReportReasonEnum` / `ReportAuditStatusEnum`）同样收口在 bili-common，
@@ -342,6 +358,7 @@ class FrontendRouteEnum(StrEnum):
 
 
 __all__ = [
+    "AuditNoticeOutcomeEnum",
     "BanDurationTypeEnum",
     "BanServiceEnum",
     "BanStatusEnum",
