@@ -862,7 +862,7 @@ class MomentAuditLogItem(SQLModel):
     )
     toStatus: int = Field(description="流转后状态枚举值（ResourceAuditStatusEnum）")
     actionType: int = Field(
-        description="操作类型枚举值（MomentAuditLogActionEnum：create/edit/approve/reject/resubmit/delete）"
+        description="操作类型枚举值（MomentAuditLogActionEnum：create/edit/approve/reject/resubmit/delete/hide）"
     )
     rejectReason: str | None = Field(default=None, description="驳回原因（仅 reject）")
     remark: str | None = Field(default=None, description="其他备注")

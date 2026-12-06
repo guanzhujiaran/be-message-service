@@ -72,6 +72,13 @@ async def _cleanup(oid: int) -> None:
                 f"(SELECT rpid FROM msg_comment_index WHERE oid = {oid})"
             )
         )
+        # 阶段三：评论审核流转写统一审核流水（bizType=7=COMMENT, bizId=rpid）
+        await s.exec(
+            text(
+                "DELETE FROM TResourceAuditLog WHERE bizType = 7 AND bizId IN "
+                f"(SELECT rpid FROM msg_comment_index WHERE oid = {oid})"
+            )
+        )
         await s.exec(text(f"DELETE FROM msg_comment_index WHERE oid = {oid}"))
         await s.exec(text(f"DELETE FROM msg_comment_subject WHERE oid = {oid}"))
         await s.exec(
@@ -204,6 +211,43 @@ async def test_comment_count_sync_on_review():
             root, allc = await _subject_counts(s, oid)
             assert (root, allc) == (0, 0)
             assert await _stat_comment_count(s, oid) == 0
+    finally:
+        await _cleanup(oid)
+
+
+async def test_comment_review_writes_unified_audit_log():
+    """评论审核流转写 `TResourceAuditLog`（阶段三：bizType=COMMENT, bizId=rpid）。"""
+    oid = _next_oid()
+    try:
+        async with new_session() as s:
+            await _create_moment(s, oid)
+            rpid = await _add(s, oid)
+            await s.commit()
+
+        async with new_session() as s:
+            await CommentAdminService.set_state(
+                s, rpid, ResourceAuditStatusEnum.REJECTED, note="违规", operator_mid=9001
+            )
+
+        async with new_session() as s:
+            rows = (
+                await s.exec(
+                    text(
+                        "SELECT bizType, bizId, actionType, mid, fromStatus, toStatus, "
+                        "rejectReason FROM TResourceAuditLog "
+                        f"WHERE bizType = 7 AND bizId = {rpid}"
+                    )
+                )
+            ).all()
+
+        assert len(rows) == 1
+        # 原生 SQL 读出的 ENUM 列是成员名（大写），与模型层枚举一一对应
+        biz_type, biz_id, action, mid, from_status, to_status, reason = rows[0]
+        assert biz_type == "COMMENT" and int(biz_id) == rpid
+        assert action == "REJECT" and int(mid) == 9001
+        assert to_status == ResourceAuditStatusEnum.REJECTED.name
+        assert reason == "违规"
+        assert from_status is not None
     finally:
         await _cleanup(oid)
 

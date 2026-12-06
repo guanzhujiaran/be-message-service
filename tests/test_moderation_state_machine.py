@@ -76,12 +76,32 @@ class _MomentMachine(AuditStateMachine):
         return ResourceAuditStatusEnum(int(row.auditStatus))
 
     async def on_enter(
-        self, session, row, new_state, *, action, actor_mid, reason, remark
+        self,
+        session,
+        row,
+        new_state,
+        *,
+        from_state=None,
+        action,
+        actor_mid,
+        reason,
+        remark,
     ):
-        session.calls.append(f"on_enter:{new_state.name}")
+        session.calls.append(f"on_enter:{from_state.name}->{new_state.name}")
 
     async def _write_audit_log(
-        self, session, row, *, from_state, to_state, action, actor_mid, reason, remark
+        self,
+        session,
+        row,
+        *,
+        from_state,
+        to_state,
+        action,
+        actor_mid,
+        reason,
+        remark,
+        client_ip=None,
+        user_agent=None,
     ):
         session.calls.append(
             f"audit:{from_state.name}->{to_state.name}:{action.name}:actor={actor_mid}:reason={reason}"
@@ -109,8 +129,8 @@ async def test_legal_transition_writes_state_and_returns(session):
 
     assert to is ResourceAuditStatusEnum.NORMAL
     assert row.auditStatus is ResourceAuditStatusEnum.NORMAL
-    # on_enter 先于 _write_audit_log
-    assert session.calls[0] == "on_enter:NORMAL"
+    # on_enter 先于 _write_audit_log，且能拿到 from_state（阶段三起）
+    assert session.calls[0] == "on_enter:AUDITING->NORMAL"
     assert session.calls[1] == "audit:AUDITING->NORMAL:APPROVE:actor=7:reason=None"
 
 
@@ -145,6 +165,17 @@ async def test_reject_then_reapprove_allowed(session):
         session, row, action=ModerationAction.APPROVE, actor_mid=8, remark="recheck"
     )
     assert row.auditStatus is ResourceAuditStatusEnum.NORMAL
+
+
+def test_can_transition_reads_table_without_side_effect(session):
+    """`can_transition` 只查迁移表、不改状态、不触发钩子（幂等守卫用）。"""
+    row = _FakeRow(biz_id=1, audit_status=ResourceAuditStatusEnum.NORMAL)
+    machine = _MomentMachine()
+
+    assert machine.can_transition(row, ModerationAction.HIDE) is True
+    assert machine.can_transition(row, ModerationAction.APPROVE) is False
+    assert row.auditStatus is ResourceAuditStatusEnum.NORMAL
+    assert session.calls == []
 
 
 async def test_default_native_state_of_is_identity_with_abstract_guard():

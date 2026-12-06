@@ -27,6 +27,11 @@ from app.services.moderation.audit_statistics import (
     agg_rows_to_resp,
     status_key,
 )
+from app.services.moderation.resources import TopicAuditMachine
+from app.services.moderation.state_machine import (
+    ModerationAction,
+    StateTransitionError,
+)
 from app.services.user.account import PptrUser
 from app.services.user.space.briefs import UserBriefs
 
@@ -166,14 +171,18 @@ class MomentTopicAuditService:
         ).one_or_none()
         if topic is None:
             raise ValueError("话题不存在")
-        if topic.auditStatus is not ResourceAuditStatusEnum.AUDITING:
-            raise ValueError("该话题已处理，不能重复审核")
+        # 状态迁移的唯一入口：迁移表校验 + pubTime + 统一审核流水（同事务）
+        try:
+            await TopicAuditMachine.run(
+                session,
+                topic,
+                action=ModerationAction.APPROVE,
+                actor_mid=operator_mid,
+                remark=remark,
+            )
+        except StateTransitionError as e:
+            raise ValueError("该话题已处理，不能重复审核") from e
 
-        now = datetime.now()
-        topic.auditStatus = ResourceAuditStatusEnum.NORMAL
-        topic.pubTime = now
-        topic.updated_at = now
-        session.add(topic)
         await session.commit()
         await session.refresh(topic)
         logger.info(f"管理员 {operator_mid} 审核通过话题 topicId={topic_id}")
@@ -203,14 +212,18 @@ class MomentTopicAuditService:
         ).one_or_none()
         if topic is None:
             raise ValueError("话题不存在")
-        if topic.auditStatus is not ResourceAuditStatusEnum.AUDITING:
-            raise ValueError("该话题已处理，不能重复审核")
+        try:
+            await TopicAuditMachine.run(
+                session,
+                topic,
+                action=ModerationAction.REJECT,
+                actor_mid=operator_mid,
+                reason=reject_reason,
+                remark=remark,
+            )
+        except StateTransitionError as e:
+            raise ValueError("该话题已处理，不能重复审核") from e
 
-        now = datetime.now()
-        topic.auditStatus = ResourceAuditStatusEnum.REJECTED
-        topic.auditRejectReason = reject_reason
-        topic.updated_at = now
-        session.add(topic)
         await session.commit()
         await session.refresh(topic)
         logger.info(

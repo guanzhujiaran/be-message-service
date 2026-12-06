@@ -35,6 +35,7 @@ from app.services.moment.moment_audit import MomentAuditService
 from app.services.moment.moment_topic_audit import MomentTopicAuditService
 from app.services.user.avatar_audit import AvatarAuditService
 from app.services.user.folder_cover_audit import FolderCoverAuditService
+from app.services.user.profile_audit import UserProfileAuditService
 
 # 各业务域统计入口：各域 Biz / Service 类的静态方法（计划书 §5.13）。
 # 键直接复用 bili_common 收口的统一业务资源类型枚举（TOPIC/DM/AVATAR/FOLDER_COVER/REPORT
@@ -47,6 +48,7 @@ _STAT_HANDLERS = {
     InteractionBizTypeEnum.AVATAR: AvatarAuditService.statistics,
     InteractionBizTypeEnum.FOLDER_COVER: FolderCoverAuditService.statistics,
     InteractionBizTypeEnum.REPORT: ReportService.statistics,
+    InteractionBizTypeEnum.USER_PROFILE: UserProfileAuditService.statistics,
 }
 
 router = APIRouter(prefix="/api/v1/community/audit", tags=["moment-audit"])
@@ -85,14 +87,14 @@ async def audit_list(
     "/statistics",
     response_model=StandardResponse[AuditStatisticsResp],
     response_model_exclude_none=True,
-    summary="审核总统计（按 bizType 业务域：dynamic/topic/comment/dm/avatar/folder_cover/report）",
+    summary="审核总统计（按 bizType 业务域：dynamic/topic/comment/dm/avatar/folder_cover/report/user_profile）",
 )
 async def audit_statistics(
     session: SessionDep,
     user: RootUser,
     bizType: InteractionBizTypeEnum = Query(
         default=InteractionBizTypeEnum.DYNAMIC,
-        description="统计业务域（InteractionBizTypeEnum 值：1=dynamic … 13=report），缺省 dynamic（向后兼容）",
+        description="统计业务域（InteractionBizTypeEnum 值：1=dynamic … 13=report，16=user_profile），缺省 dynamic（向后兼容）",
     ),
 ) -> StandardResponse[AuditStatisticsResp]:
     handler = _STAT_HANDLERS.get(bizType)

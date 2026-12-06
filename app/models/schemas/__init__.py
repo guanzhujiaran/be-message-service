@@ -129,6 +129,10 @@ from app.models.schemas.follow import (
     FollowUserBrief,
 )
 from app.models.schemas.interaction import InteractionStatusItem, InteractionStatusResp
+from app.models.schemas.user_profile_audit import (
+    UserProfileAuditItem,
+    UserProfileAuditListResp,
+)
 from app.models.schemas.mq import (
     DmContentPayload,
     DmNotifyPayload,
@@ -202,6 +206,9 @@ __all__ = [
     # 头像更换审核
     "AvatarAuditMineResp",
     "AvatarAuditRejectReq",
+    # 用户资料审核（2.72.0：昵称 / 签名，先发后审）
+    "UserProfileAuditItem",
+    "UserProfileAuditListResp",
     # 用户封禁（审核联动）
     "BanCreateReq",
     "BanItem",

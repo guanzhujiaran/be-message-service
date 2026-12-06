@@ -236,6 +236,7 @@ class MomentAuditLogActionEnum(IntEnumAutoDoc):
     REJECT = 4
     RESUBMIT = 5
     DELETE = 6
+    HIDE = 7  # 管理员下架（阶段三起：动态 / 评论 / 私信下架统一写流水，对应 ModerationAction.HIDE）
 
 
 class MomentAuditLogOperatorRoleEnum(IntEnumAutoDoc):
@@ -282,6 +283,17 @@ class AuditNoticeOutcomeEnum(StrEnum):
     REJECTED = "rejected"
     HIDDEN = "hidden"
     RESTORED = "restored"
+
+
+class UserProfileFieldEnum(StrEnum):
+    """用户资料审核字段（`TUserProfileAudit.field`，2.72.0）。
+
+    昵称 / 个性签名各一张单据（同一用户每个字段至多一条，服务层 upsert 保证），
+    处置（驳回 / 下架）时按字段回滚 pptr `TUserDetail` 的公开值。
+    """
+
+    UNAME = "uname"  # 昵称（TUserDetail.uname）
+    SIGN = "sign"  # 个性签名（TUserDetail.sign）
 
 
 # 互动资源类型枚举（`InteractionBizTypeEnum`）与互动操作枚举（`InteractionActionTypeEnum`）

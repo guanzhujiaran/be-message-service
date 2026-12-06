@@ -15,6 +15,7 @@ from app.services.interaction_actions.rpa_browser.biz import RpaBrowserBiz
 from app.services.interaction_actions.rpa_tag.biz import RpaTagBiz
 from app.services.interaction_actions.rpa_workflow.biz import RpaWorkflowBiz
 from app.services.interaction_actions.user.biz import UserBiz
+from app.services.interaction_actions.user_profile.biz import UserProfileBiz
 
 __all__ = [
     "CommentBiz",
@@ -26,4 +27,5 @@ __all__ = [
     "RpaTagBiz",
     "RpaWorkflowBiz",
     "UserBiz",
+    "UserProfileBiz",
 ]

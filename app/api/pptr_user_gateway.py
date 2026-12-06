@@ -65,6 +65,7 @@ from app.services.user.avatar_audit import AvatarAuditService
 from app.services.user.avatar_check import verify_avatar_url
 from app.services.user.casdoor_service import CasdoorError
 from app.services.user.follow import FollowService
+from app.services.user.profile_audit import UserProfileAuditService
 from app.services.user.space import SpaceStatSummary
 from app.services.user.space_privacy import SpacePrivacyService
 from app.utils.ip_mask import extract_client_ip
@@ -301,8 +302,22 @@ async def update_user_info(
     校验通过后**不即时生效**，而是提交头像更换审核（`TUserAvatarAudit` 待审核），
     `avatar_status=pending`，公开头像保持不变，审核通过后才对外展示。
     空串表示不修改头像。
+
+    昵称 / 签名是**先发后审**（2.72.0）：写入前先过同步文本审核（命中即 422），
+    写入成功后落一张 `normal` 的资料审核单（`TUserProfileAudit`），管理端事后可
+    驳回 / 下架并回滚公开值。
     """
     uid = int(user.mid)
+    # 变更前值：资料审核单处置时要回滚到它（弱依赖：取不到按空处理，不阻塞更新）
+    prev_uname: str | None = None
+    prev_sign: str | None = None
+    try:
+        profile = await PptrUser.fetch_profile(uid=uid)
+        prev_detail = profile[1] if profile else None
+        prev_uname = prev_detail.uname if prev_detail else None
+        prev_sign = prev_detail.sign if prev_detail else None
+    except Exception as e:
+        logger.warning(f"读取资料变更前值失败（弱依赖） uid={uid}: {e}")
 
     if params.uname and not (2 <= len(params.uname) <= 24):
         raise HTTPException(status_code=422, detail="昵称需为 2-24 个字！")
@@ -339,6 +354,17 @@ async def update_user_info(
     )
     if not updated:
         raise HTTPException(status_code=500, detail="更新用户信息失败")
+
+    # 先发后审：本次实际变更的昵称 / 签名各落一张 `normal` 单据（bizType=USER_PROFILE）
+    await UserProfileAuditService.record_change(
+        session,
+        mid=uid,
+        uname=params.uname,
+        sign=params.usersign,
+        prev_uname=prev_uname,
+        prev_sign=prev_sign,
+    )
+    await session.commit()
 
     # 头像：提交更换审核（不写公开头像）
     if params.avatar:

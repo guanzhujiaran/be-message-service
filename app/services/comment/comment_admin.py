@@ -24,13 +24,13 @@ from app.models.enums import (
     NotifyLevelEnum,
     ResourceAuditStatusEnum,
 )
-from app.services.audit.notify import send_audit_result_notice
 from app.models.schemas import (
     CommentAuditItem,
     CommentSourceResp,
     CommentStatsResp,
 )
 from app.models.schemas.audit import AuditStatisticsResp
+from app.services.audit.notify import send_audit_result_notice
 from app.services.comment import (
     DEFAULT_REJECT_REASON,
     CommentService,
@@ -42,7 +42,8 @@ from app.services.moderation.audit_statistics import (
     status_key,
     type_key,
 )
-from app.services.moment.moment_stat import MomentStatService
+from app.services.moderation.resources import CommentAuditMachine, action_for_state
+from app.services.moderation.state_machine import StateTransitionError
 from app.services.user.account import CommentAdminUser
 from app.utils.audit_source import build_comment_source
 from app.utils.notify_markup import markup_inline_link
@@ -78,8 +79,10 @@ class CommentAdminService:
     ) -> bool:
         """人工设置一条评论的状态（通过 / 驳回 / 下架 / 恢复）。
 
-        注意：状态翻转不调整冗余计数（计数保持冻结），计数漂移由
-        Phase 5.10 的对账定时任务统一校准。
+        状态写入走 `CommentAuditMachine`（阶段三）：迁移表校验 + 可见性翻转时的
+        评论 / 动态计数同步（`on_enter`）+ 统一审核流水 `TResourceAuditLog`
+        （`bizType=COMMENT, bizId=rpid`）在同一事务内完成；已删除评论等不可审核
+        状态按「不存在」语义返回 False。
 
         仅负面结果（REJECTED 驳回 / HIDDEN 下架）向作者发送系统通知，正文统一带上
         「来源评论区 + 原文摘要」，并把可跳转地址挂到 `jump_url`，同时把管理员填写的
@@ -95,38 +98,20 @@ class CommentAdminService:
         if row is None:
             return False
         prev_state = row.auditStatus
-        row.auditStatus = state
-        session.add(row)
+        # 状态迁移的唯一入口：迁移表校验 + 可见性计数同步 + 统一审核流水（同事务）
+        try:
+            await CommentAuditMachine.run(
+                session,
+                row,
+                action=action_for_state(state),
+                actor_mid=operator_mid,
+                reason=note,
+            )
+        except StateTransitionError:
+            # 已删除（DELETED）等不可审核状态：按「不存在」语义处理，保留原状态
+            await session.rollback()
+            return False
         await session.commit()
-
-        # 评论对象是 Moment（DYNAMIC）时，同步动态统计 commentCount：
-        # 进入计数（非 NORMAL → NORMAL）→ +1；离开计数（NORMAL → 非 NORMAL）→ -1
-        # 注意：此处位于状态变更 commit 之后，回写必须再 commit 一次才会落库
-        if prev_state != state and row.type is InteractionBizTypeEnum.DYNAMIC:
-            # 先同步评论区冗余计数（Feed/详情展示的 stat.commentCount 读的就是 root_count），
-            # 再回写动态计数 TInteractionStat.commentCount（2.36.0 起统一）；
-            # 即使动态记录缺失，评论系统计数也已正确（评论计数以评论区为准）
-            if state is ResourceAuditStatusEnum.NORMAL:
-                await CommentAdminService._sync_subject_count(
-                    session,
-                    row.oid,
-                    delta_all=1,
-                    delta_root=(1 if row.root == 0 else 0),
-                )
-                await MomentStatService.ensure_stat_row(session, row.oid)
-                await MomentStatService.incr_stat(session, row.oid, "commentCount", 1)
-            elif prev_state is ResourceAuditStatusEnum.NORMAL:
-                await CommentAdminService._sync_subject_count(
-                    session,
-                    row.oid,
-                    delta_all=-1,
-                    delta_root=(-1 if row.root == 0 else 0),
-                )
-                await MomentStatService.ensure_stat_row(session, row.oid)
-                await MomentStatService.decr_stat(
-                    session, row.oid, "commentCount", floor_zero=True
-                )
-            await session.commit()
 
         # 状态实际变化时的通知（全部弱依赖：失败仅告警）：
         # - 负面结果（驳回 / 下架）向作者推送系统通知；审核过程性状态不通知（D6）：
@@ -164,37 +149,6 @@ class CommentAdminService:
             except Exception as e:
                 logger.warning(f"评论状态变更通知投递失败（弱依赖）: {e}")
         return True
-
-    @staticmethod
-    async def _sync_subject_count(
-        session: AsyncSession,
-        oid: int,
-        delta_all: int,
-        delta_root: int,
-    ) -> None:
-        """同步评论区的冗余计数（`msg_comment_subject.root_count` / `all_count`）。
-
-        审核状态翻转（通过 / 驳回 / 下架 / 恢复）时，`stat.commentCount` 的展示口径
-        读的是评论系统的 `root_count`，必须与动态计数 `TInteractionStat.commentCount`
-        保持一致（2.36.0 起统一）：
-        - `delta_all` 对 `all_count` 增减（±1）；
-        - `delta_root` 对一级评论（`root==0`）的 `root_count` 增减（±1 / 0）。
-        负数兜底到 0（floor），防止并发或历史数据导致计数为负。
-        """
-        subject = (
-            await session.exec(
-                select(CommentSubject).where(
-                    col(CommentSubject.oid) == oid,
-                    col(CommentSubject.type) == InteractionBizTypeEnum.DYNAMIC,
-                )
-            )
-        ).one_or_none()
-        if subject is None:
-            return
-        subject.all_count = max(subject.all_count + delta_all, 0)
-        if delta_root:
-            subject.root_count = max(subject.root_count + delta_root, 0)
-        session.add(subject)
 
     @staticmethod
     async def _load_excerpt(session: AsyncSession, rpid: int) -> str | None:

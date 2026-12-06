@@ -39,7 +39,8 @@ class ResourceBase(SQLModel):
         sa_type=SAEnum(InteractionBizTypeEnum),
         nullable=False,
         description="业务资源类型（InteractionBizTypeEnum 值）：1=dynamic,2=lottery,..."
-        "rpa_action/rpa_workflow/rpa_browser/comment/user 等（6=rpa_plugin 已下线，仅历史数据保留）",
+        "rpa_action/rpa_workflow/rpa_browser/comment/user 等（6=rpa_plugin 已下线，仅历史数据保留）"
+        "；16=user_profile（用户资料审核单，bizId=单据 pk）",
     )
     bizId: int = Field(
         default=None,

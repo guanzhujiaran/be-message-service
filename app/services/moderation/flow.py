@@ -134,6 +134,8 @@ class AuditFlowOrchestrator:
         actor_mid: int,
         reason: str | None = None,
         remark: str | None = None,
+        client_ip: str | None = None,
+        user_agent: str | None = None,
     ) -> ResourceAuditStatusEnum:
         """执行某环节的一次状态迁移。
 
@@ -156,6 +158,8 @@ class AuditFlowOrchestrator:
             actor_mid=actor_mid,
             reason=reason,
             remark=remark,
+            client_ip=client_ip,
+            user_agent=user_agent,
         )
         if flow.affects_primary:
             await self._apply_primary(flow, to)

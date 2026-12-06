@@ -161,7 +161,7 @@ class TResourceAuditLog(ResourceBase, TimestampMixin, table=True):
     rejectReason: str | None = Field(
         default=None,
         max_length=500,
-        description="驳回原因（仅 actionType=reject 有值）",
+        description="驳回 / 下架原因（仅 actionType=reject/hide 有值）",
     )
     remark: str | None = Field(default=None, max_length=500, description="其他备注")
     clientIp: str | None = Field(default=None, max_length=64, description="操作者 IP")

@@ -60,6 +60,7 @@ from app.api.setting import router as setting_router
 from app.api.space import router as space_router
 from app.api.sys_config import router as sys_config_router
 from app.api.user import router as user_router
+from app.api.user_profile_audit import router as user_profile_audit_router
 from app.core.broker import broker
 from app.core.config import settings
 from app.core.database import (
@@ -371,6 +372,7 @@ app.include_router(rpc_debug_router)
 app.include_router(pptr_user_gateway_router)
 app.include_router(avatar_audit_router)
 app.include_router(folder_cover_audit_router)
+app.include_router(user_profile_audit_router)
 app.include_router(crawler_llm_admin_router)
 app.include_router(crawler_push_admin_router)
 app.include_router(crawler_service_admin_router)

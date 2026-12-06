@@ -32,7 +32,15 @@ from app.services.moderation.audit_statistics import (
     agg_rows_to_resp,
     status_key,
 )
+from app.services.moderation.resources import AvatarAuditMachine
+from app.services.moderation.state_machine import (
+    ModerationAction,
+    StateTransitionError,
+)
 from app.services.user.account import PptrUser
+
+#: 新申请覆盖旧申请时，作废旧 pending 的固定原因
+SUPERSEDED_REASON = "已重新提交新申请"
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -88,8 +96,8 @@ class AvatarAuditService:
     ) -> int:
         """提交头像更换申请。
 
-        同一时刻每人至多一条 pending：若已存在 pending 记录，先将其置为
-        `rejected`（reason 固定为「已重新提交新申请」），再插入新记录。
+        同一时刻每人至多一条 pending：若已存在 pending 记录，先经状态机将其置为
+        `rejected`（原因固定为「已重新提交新申请」，同时落审核流水），再插入新记录。
 
         Returns:
             新插入记录的主键 pk。
@@ -103,13 +111,14 @@ class AvatarAuditService:
                 )
             )
         ).all()
-        now = datetime.now()
         for p in pending_rows:
-            p.auditStatus = ResourceAuditStatusEnum.REJECTED
-            p.auditReason = "已重新提交新申请"
-            p.auditedAt = now
-            p.updated_at = now
-            session.add(p)
+            await AvatarAuditMachine.run(
+                session,
+                p,
+                action=ModerationAction.REJECT,
+                actor_mid=uid,
+                reason=SUPERSEDED_REASON,
+            )
 
         row = TUserAvatarAudit(
             mid=uid,
@@ -199,20 +208,22 @@ class AvatarAuditService:
         operator_mid: int,
         remark: str | None = None,
     ) -> AvatarAuditItem:
-        """审核通过：状态→approved，并把 newAvatar 写入公开头像 + 通知用户。"""
+        """审核通过：状态→normal（统一枚举），并把 newAvatar 写入公开头像 + 通知用户。"""
         row = await session.get(TUserAvatarAudit, pk)
         if row is None:
             raise ValueError("头像审核记录不存在")
-        if row.auditStatus is not ResourceAuditStatusEnum.AUDITING:
-            raise ValueError("该记录已处理，不能重复审核")
+        # 状态迁移的唯一入口：迁移表校验 + 审核字段 + 统一审核流水（同事务）
+        try:
+            await AvatarAuditMachine.run(
+                session,
+                row,
+                action=ModerationAction.APPROVE,
+                actor_mid=operator_mid,
+                remark=remark,
+            )
+        except StateTransitionError as e:
+            raise ValueError("该记录已处理，不能重复审核") from e
 
-        now = datetime.now()
-        row.auditStatus = ResourceAuditStatusEnum.NORMAL
-        row.auditOperatorMid = operator_mid
-        row.auditReason = remark
-        row.auditedAt = now
-        row.updated_at = now
-        session.add(row)
         await session.commit()
         await session.refresh(row)
         logger.info(f"管理员 {operator_mid} 审核通过头像申请 pk={pk} mid={row.mid}")
@@ -245,16 +256,18 @@ class AvatarAuditService:
         row = await session.get(TUserAvatarAudit, pk)
         if row is None:
             raise ValueError("头像审核记录不存在")
-        if row.auditStatus is not ResourceAuditStatusEnum.AUDITING:
-            raise ValueError("该记录已处理，不能重复审核")
+        try:
+            await AvatarAuditMachine.run(
+                session,
+                row,
+                action=ModerationAction.REJECT,
+                actor_mid=operator_mid,
+                reason=reason,
+                remark=remark,
+            )
+        except StateTransitionError as e:
+            raise ValueError("该记录已处理，不能重复审核") from e
 
-        now = datetime.now()
-        row.auditStatus = ResourceAuditStatusEnum.REJECTED
-        row.auditOperatorMid = operator_mid
-        row.auditReason = reason or remark
-        row.auditedAt = now
-        row.updated_at = now
-        session.add(row)
         await session.commit()
         await session.refresh(row)
         logger.info(

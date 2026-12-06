@@ -224,14 +224,26 @@ class CommentBiz(BaseBiz):
         }
 
     async def hide(self, *, operator_mid: int = 0, **kwargs) -> None:
-        """评论下架：`CommentIndex.auditStatus` 置 hidden。"""
+        """评论下架：`CommentAuditMachine` 的 HIDE 动作（统一流水，已下架则跳过）。"""
+        from app.services.moderation.resources import CommentAuditMachine
+        from app.services.moderation.state_machine import ModerationAction
+
         row = (
             await self.session.exec(
                 select(CommentIndex).where(col(CommentIndex.rpid) == self.biz_id)
             )
         ).one_or_none()
-        if row is not None and row.auditStatus is not ResourceAuditStatusEnum.HIDDEN:
-            row.auditStatus = ResourceAuditStatusEnum.HIDDEN
+        if row is None:
+            return
+        machine = CommentAuditMachine()
+        if not machine.can_transition(row, ModerationAction.HIDE):
+            return
+        await machine.run(
+            self.session,
+            row,
+            action=ModerationAction.HIDE,
+            actor_mid=operator_mid,
+        )
         await self.session.commit()
 
     # ==================== 评论类操作（reply / at）====================

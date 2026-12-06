@@ -14,8 +14,16 @@
 4. **唯一写入入口**：所有改审核态的地方统一走 `transition()`，写状态列 +
    触发副作用 + 写审计流水，不做散落赋值。
 
-本文件阶段一为**纯新增、自包含**：不 import 业务表 / 现存量枚举，供阶段二起的
-资源接入时使用；`_write_audit_log` 默认空、可由子类覆盖为写 `TResourceAuditLog`。
+**事务边界约定（阶段三起，接入具体资源时必须遵守）**：
+
+- `on_enter` 只做**同事务**副作用（Feed 元数据同步 / FORWARD 源计数 / 评论区计数 /
+  会话预览占位 / 审核人、审核时间等字段写入），随 `transition()` 的同一个事务提交；
+- 站内通知、跨库写（如 pptr 公开头像）等**弱依赖**副作用放在调用方 `commit()` 之后，
+  不得放进 `on_enter`（否则会被回滚 / 在状态未落库时被读者看到）。
+
+本文件为**骨架**：不 import 具体资源表；`_write_audit_log` 默认空。
+具体资源接入见 `app/services/moderation/resources/`（阶段三），其基类
+`ResourceAuditMachine` 统一实现 `TResourceAuditLog` 写入。
 """
 
 from __future__ import annotations
@@ -111,15 +119,17 @@ class AuditStateMachine(ABC):
         row: Any,
         new_state: ResourceAuditStatusEnum,
         *,
+        from_state: ResourceAuditStatusEnum | None = None,
         action: ModerationAction,
         actor_mid: int,
         reason: str | None,
         remark: str | None,
     ) -> None:
-        """进入 `new_state` 后的副作用（默认空）。
+        """进入 `new_state` 后的**同事务**副作用（默认空）。
 
         差异显式化、集中在此，可单测。子类实现 Feed 同步 / FORWARD 源计数 ±1 /
-        通知 / 写公开头像 / RPC 等。
+        评论区计数 / 会话预览等；通知与跨库写不在此处（见模块 docstring 的事务边界）。
+        `from_state` 供「仅在状态实际变化时才增减计数」这类判断使用。
         """
 
     # ---- 模板方法（固定，子类不改）----
@@ -134,6 +144,10 @@ class AuditStateMachine(ABC):
                 return t
         return None
 
+    def can_transition(self, row: Any, action: ModerationAction) -> bool:
+        """当前态能否执行该动作（只读判断，供「已处置则跳过」这类幂等守卫使用）。"""
+        return self._find_rule(self.native_state_of(row), action) is not None
+
     async def transition(
         self,
         session: Any,
@@ -143,6 +157,8 @@ class AuditStateMachine(ABC):
         actor_mid: int,
         reason: str | None = None,
         remark: str | None = None,
+        client_ip: str | None = None,
+        user_agent: str | None = None,
     ) -> ResourceAuditStatusEnum:
         """执行一次状态迁移（唯一入口）。
 
@@ -160,6 +176,7 @@ class AuditStateMachine(ABC):
             session,
             row,
             to,
+            from_state=cur,
             action=action,
             actor_mid=actor_mid,
             reason=reason,
@@ -174,6 +191,8 @@ class AuditStateMachine(ABC):
             actor_mid=actor_mid,
             reason=reason,
             remark=remark,
+            client_ip=client_ip,
+            user_agent=user_agent,
         )
         return to
 
@@ -188,9 +207,11 @@ class AuditStateMachine(ABC):
         actor_mid: int,
         reason: str | None,
         remark: str | None,
+        client_ip: str | None = None,
+        user_agent: str | None = None,
     ) -> None:
         """写通用审核流水（`TResourceAuditLog`）。默认空，子类接入具体资源时实现。
 
-        阶段一保持空实现以保证纯新增、不触碰存量表；阶段三推广到评论 / 私信 /
-        头像 / 封面时，在此统一写 `TResourceAuditLog`（`bizType+bizId` 定位）。
+        阶段一保持空实现以保证纯新增、不触碰存量表；具体资源在
+        `moderation.resources.ResourceAuditMachine` 中统一实现（`bizType+bizId` 定位）。
         """

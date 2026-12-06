@@ -48,6 +48,7 @@ from app.models.db.resource_tbl import (
 from app.models.db.setting_tbl import UserActivity, UserMessageSetting
 from app.models.db.space_privacy_tbl import TUserSpacePrivacy
 from app.models.db.sys_config_tbl import SysConfig
+from app.models.db.user_profile_audit_tbl import TUserProfileAudit
 
 __all__ = [  # noqa: RUF022
     "CommentAction",
@@ -99,6 +100,8 @@ __all__ = [  # noqa: RUF022
     "TUserAvatarAudit",
     # 收藏夹封面审核（2.28.0）
     "TFolderCoverAudit",
+    # 用户资料审核（2.72.0：昵称 / 签名，先发后审）
+    "TUserProfileAudit",
     # 统一举报（2.14.0）
     "TUserReport",
     # 运行时系统配置（2.64.0）

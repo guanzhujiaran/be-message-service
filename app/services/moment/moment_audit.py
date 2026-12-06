@@ -5,10 +5,11 @@
 - 管理员待审核列表（P6-T1）：auditStatus=auditing 按创建时间倒序分页。
 - 审核记录流水查询（P6-T4）：按 dynId / 操作员 / 时间段过滤。
 
-**审核通过 / 驳回已迁移**为 `interaction_actions/dynamic/audit.py` 的
-`DynamicBiz.audit_approve` / `audit_reject`（DAC：`acl_scope=[AUDITOR_ONLY]`），
-接口层直接实例化操作类执行，本模块辅助函数（`_get_any` / `_sync_resource_feed` /
-`_build_audit_log` / `_notify_reject` / `_to_audit_item` / `_safe_author_brief`）继续复用。
+**审核通过 / 驳回 / 下架已迁移**为 `interaction_actions/dynamic/audit.py` 的
+`DynamicBiz.audit_approve` / `audit_reject` / `hide`（DAC：`acl_scope=[AUDITOR_ONLY]`），
+状态迁移与审核流水由 `moderation.resources.DynamicAuditMachine` 统一承载；
+本模块保留查询类方法与辅助函数（`_get_any` / `_sync_resource_feed` /
+`_notify_reject` / `_to_audit_item` / `_safe_author_brief`）供其复用。
 
 作者信息（昵称 / 头像）经 ``PptrUser.get_many`` 只读回查（与评论 / Feed 一致，
 不冗余用户快照）。审核操作均为管理员行为，operatorRole 记为 ``admin``。
@@ -23,8 +24,6 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.db import TMoment, TResourceAuditLog, TResourceFeed
 from app.models.enums import (
-    MomentAuditLogActionEnum,
-    MomentAuditLogOperatorRoleEnum,
     MomentTypeEnum,
     ResourceAuditStatusEnum,
 )
@@ -156,31 +155,6 @@ def _to_audit_log_item(log: TResourceAuditLog) -> MomentAuditLogItem:
         rejectReason=log.rejectReason,
         remark=log.remark,
         createdTime=_iso(log.created_at),
-    )
-
-
-def _build_audit_log(
-    *,
-    biz_type: InteractionBizTypeEnum,
-    biz_id: int,
-    operator_mid: int,
-    to_status: ResourceAuditStatusEnum,
-    action: MomentAuditLogActionEnum,
-    from_status: ResourceAuditStatusEnum | None = None,
-    reject_reason: str | None = None,
-    remark: str | None = None,
-) -> TResourceAuditLog:
-    """构造一条通用资源审核流转记录（`ResourceBase` 子表，2.55.0 起）。"""
-    return TResourceAuditLog(
-        bizType=biz_type,
-        bizId=biz_id,
-        mid=operator_mid,
-        operatorRole=MomentAuditLogOperatorRoleEnum.ADMIN,
-        fromStatus=from_status,
-        toStatus=to_status,
-        actionType=action,
-        rejectReason=reject_reason,
-        remark=remark,
     )
 
 

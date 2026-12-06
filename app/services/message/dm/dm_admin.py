@@ -25,12 +25,17 @@ from app.models.schemas import (
 )
 from app.models.schemas.audit import AuditStatisticsResp
 from app.services.comment import summarize_text
-from app.services.message.dm.dm import DmSessionObject
 from app.services.message.insite.notify import NotifyService
 from app.services.moderation.audit_statistics import (
     agg_rows_to_resp,
     status_key,
 )
+from app.services.moderation.resources import (
+    DmAuditMachine,
+    DmAuditUnit,
+    action_for_state,
+)
+from app.services.moderation.state_machine import StateTransitionError
 from app.services.user.account import DmAdminUser
 from app.utils.audit_source import build_dm_source
 from app.utils.notify_markup import markup_inline_link
@@ -56,24 +61,20 @@ class DmAdminService:
 
     # ==================== 审核 ====================
 
-    # 被处置后在会话列表预览里展示的占位文案
-    _PREVIEW_PLACEHOLDER = {
-        ResourceAuditStatusEnum.REJECTED: "[该消息已被管理员驳回]",
-        ResourceAuditStatusEnum.HIDDEN: "[该消息已被管理员下架]",
-    }
-
     @staticmethod
     async def set_state(
         session: AsyncSession,
         msgkey: int,
         state: ResourceAuditStatusEnum,
         note: str | None = None,
+        operator_mid: int = 0,
     ) -> bool:
         """人工设置一条私信的审核状态（通过 / 驳回 / 下架 / 恢复）。
 
-        写扩散双行同步更新；状态翻转不调整计数（计数保持冻结）。
-        驳回 / 下架时同步刷新双方会话列表的最后一条预览，
-        让用户在私信列表里也能看到「该消息已被驳回 / 下架」。
+        状态写入走 `DmAuditMachine`（阶段三）：写扩散双行经 `DmAuditUnit` 聚合视图
+        一次迁移（同一 msgkey 两行同步、流水只写一条），会话预览占位 / 接收方会话
+        快照在 `on_enter` 内同事务完成，并统一写 `TResourceAuditLog`
+        （`bizType=DM, bizId=msgkey`）。不可审核状态按「不存在」语义返回 False。
 
         四种状态变更都会向发送者推送系统通知，正文带上「收件人 + 消息摘要」，
         `jump_url` 挂会话上下文地址，便于点通知直达那条私信。
@@ -86,44 +87,25 @@ class DmAdminService:
         ).all()
         if not rows:
             return False
-        prev_state = rows[0].auditStatus
-        for r in rows:
-            r.auditStatus = state
-            session.add(r)
-
-        # 驳回 / 下架：把双方会话列表的最后一条预览替换为占位
-        placeholder = DmAdminService._PREVIEW_PLACEHOLDER.get(state)
-        if placeholder:
-            for r in rows:
-                await DmAdminService._sync_session_preview(
-                    session, r.owner_mid, r.talker_mid, msgkey, placeholder
-                )
-
-        # 审核通过（auditing -> normal）：把接收方会话快照刷新为真实内容并补未读，
-        # 使「先审后发」的私信在通过后对接收方正常浮现。
-        if (
-            prev_state == ResourceAuditStatusEnum.AUDITING
-            and state == ResourceAuditStatusEnum.NORMAL
-        ):
-            receiver_row = next((r for r in rows if r.owner_mid != r.sender_uid), None)
-            if receiver_row is not None:
-                sess = await DmSessionObject(
-                    session, receiver_row.owner_mid, receiver_row.talker_mid
-                ).load()
-                if sess is not None:
-                    sess.last_msgkey = receiver_row.msgkey
-                    sess.last_content_preview = receiver_row.content_preview
-                    sess.last_msg_ts = receiver_row.msg_ts
-                    sess.last_sender_uid = receiver_row.sender_uid
-                    sess.unread_count += 1
-                    sess.updated_at = datetime.now()
-                    session.add(sess)
+        unit = DmAuditUnit(rows)
+        prev_state = unit.auditStatus
+        try:
+            await DmAuditMachine.run(
+                session,
+                unit,
+                action=action_for_state(state),
+                actor_mid=operator_mid,
+                reason=note,
+            )
+        except StateTransitionError:
+            await session.rollback()
+            return False
 
         await session.commit()
 
         # 状态实际变化时，向发送者推送系统通知（弱依赖：失败仅告警）
         if prev_state != state:
-            sender_row = next((r for r in rows if r.owner_mid == r.sender_uid), rows[0])
+            sender_row = unit.sender_row
             try:
                 await DmAdminService._notify_state_changed(
                     sender_row, state, msgkey, note=note
@@ -204,6 +186,7 @@ class DmAdminService:
         state: ResourceAuditStatusEnum,
         note: str | None = None,
         notes: dict[str, str] | None = None,
+        operator_mid: int = 0,
     ) -> tuple[int, list[int]]:
         """批量设置私信审核状态。
 
@@ -218,7 +201,7 @@ class DmAdminService:
             try:
                 per_note = (notes or {}).get(str(msgkey)) if notes is not None else note
                 if await DmAdminService.set_state(
-                    session, msgkey, state, note=per_note
+                    session, msgkey, state, note=per_note, operator_mid=operator_mid
                 ):
                     success += 1
                 else:
@@ -227,21 +210,6 @@ class DmAdminService:
                 logger.warning(f"批量私信审核失败 msgkey={msgkey}: {e}")
                 failed.append(msgkey)
         return success, failed
-
-    @staticmethod
-    async def _sync_session_preview(
-        session: AsyncSession,
-        owner_mid: int,
-        talker_mid: int,
-        msgkey: int,
-        text: str,
-    ) -> None:
-        """仅当该会话的最后一条消息正是被处置的这条时，更新预览占位。"""
-        sess = await DmSessionObject(session, owner_mid, talker_mid).load()
-        if sess is not None and sess.last_msgkey == msgkey:
-            sess.last_content_preview = text
-            sess.updated_at = datetime.now()
-            session.add(sess)
 
     @staticmethod
     async def list_audit_queue(

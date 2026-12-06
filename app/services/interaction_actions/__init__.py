@@ -50,6 +50,7 @@ from app.services.interaction_actions.resources import (
     RpaTagBiz,
     RpaWorkflowBiz,
     UserBiz,
+    UserProfileBiz,
 )
 
 __all__ = [
@@ -68,6 +69,7 @@ __all__ = [
     "RpaTagBiz",
     "RpaWorkflowBiz",
     "UserBiz",
+    "UserProfileBiz",
     "biz_action",
     "get_biz",
     "get_biz_class",

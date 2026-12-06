@@ -10,8 +10,6 @@
 - **下架**：`TMoment` + `TResourceFeed` 置 hidden，并通知作者（HIDE 事件）。
 """
 
-from datetime import datetime
-
 from bili_common.models import InteractionActionTypeEnum, InteractionBizTypeEnum
 from loguru import logger
 from sqlmodel import col, delete, select
@@ -20,14 +18,9 @@ from app.models.db import (
     TMoment,
     TResourceDislike,
     TResourceFavorite,
-    TResourceFeed,
     TResourceReport,
 )
-from app.models.enums import (
-    MomentAuditLogActionEnum,
-    MomentTypeEnum,
-    ResourceAuditStatusEnum,
-)
+from app.models.enums import ResourceAuditStatusEnum
 from app.models.schemas.interaction import InteractionResource
 from app.models.schemas.moment import MomentRepostReq
 from app.services.interaction_actions.base import (
@@ -36,6 +29,8 @@ from app.services.interaction_actions.base import (
 )
 from app.services.interaction_actions.base_biz import BaseBiz, biz_action
 from app.services.interaction_actions.common import ops
+from app.services.moderation.resources import DynamicAuditMachine
+from app.services.moderation.state_machine import ModerationAction
 
 __all__ = ["DynamicBiz"]
 
@@ -452,43 +447,31 @@ class DynamicBiz(BaseBiz):
 
     @biz_action(acl=[InteractionAclScopeEnum.AUDITOR_ONLY], require_resource=False)
     async def audit_approve(self, remark: str | None = None):
-        """审核通过：auditStatus→normal + pubTime=now()；写 AuditLog；FORWARD 源 +1；通知作者。"""
+        """审核通过：`auditStatus→NORMAL`（状态机 content_manual 环节）+ 通知作者。
+
+        副作用（pubTime / Feed 同步 / FORWARD 源计数 / 审核流水）全部由
+        `DynamicAuditMachine.on_enter` 在同一事务内完成；此处只做薄封装。
+        """
         from app.services.moment.moment_audit import (
-            _build_audit_log,
             _get_any,
             _notify_approve,
             _safe_author_brief,
-            _sync_resource_feed,
             _to_audit_item,
         )
-        from app.services.moment.moment_stat import MomentStatService
 
         dyn = await _get_any(self.session, self.biz_id)
         if dyn is None:
             raise ValueError("动态不存在")
         from_status = dyn.auditStatus
-        now = datetime.now()
-        dyn.auditStatus = ResourceAuditStatusEnum.NORMAL
-        dyn.pubTime = now
-        dyn.updated_at = now
-        await _sync_resource_feed(
-            self.session, self.biz_id, audit_status="normal", pub_time=now
-        )
-        # 状态机触发点①：FORWARD 且源动态存在 → 源动态 repostCount +1
-        if dyn.dynType is MomentTypeEnum.FORWARD and dyn.repostSrcDynId:
-            await MomentStatService.incr_repost_count(
-                self.session, dyn.repostSrcDynId, 1
-            )
-        self.session.add(
-            _build_audit_log(
-                biz_type=InteractionBizTypeEnum.DYNAMIC,
-                biz_id=self.biz_id,
-                operator_mid=self.actor_mid,
-                to_status=ResourceAuditStatusEnum.NORMAL,
-                action=MomentAuditLogActionEnum.APPROVE,
-                from_status=from_status,
-                remark=remark,
-            )
+        await DynamicAuditMachine.run(
+            self.session,
+            dyn,
+            action=ModerationAction.APPROVE,
+            actor_mid=self.actor_mid,
+            remark=remark,
+            flow="content_manual",
+            client_ip=getattr(self, "client_ip", None),
+            user_agent=getattr(self, "user_agent", None),
         )
         await self.session.commit()
         await self.session.refresh(dyn)
@@ -501,47 +484,27 @@ class DynamicBiz(BaseBiz):
 
     @biz_action(acl=[InteractionAclScopeEnum.AUDITOR_ONLY], require_resource=False)
     async def audit_reject(self, reject_reason: str, remark: str | None = None):
-        """审核驳回：auditStatus→rejected + 写原因；写 AuditLog；通知作者；FORWARD∧before=normal 源 -1。"""
+        """审核驳回：`auditStatus→REJECTED`（状态机 content_manual 环节）+ 通知作者。"""
         from app.services.moment.moment_audit import (
-            _build_audit_log,
             _get_any,
             _notify_reject,
             _safe_author_brief,
-            _sync_resource_feed,
             _to_audit_item,
         )
-        from app.services.moment.moment_stat import MomentStatService
 
         dyn = await _get_any(self.session, self.biz_id)
         if dyn is None:
             raise ValueError("动态不存在")
-        from_status = dyn.auditStatus
-        before_normal = from_status == ResourceAuditStatusEnum.NORMAL
-        now = datetime.now()
-        dyn.auditStatus = ResourceAuditStatusEnum.REJECTED
-        dyn.auditRejectReason = reject_reason
-        dyn.updated_at = now
-        await _sync_resource_feed(self.session, self.biz_id, audit_status="rejected")
-        # 状态机触发点②：FORWARD ∧ before=normal → 源动态 repostCount -1
-        if (
-            dyn.dynType is MomentTypeEnum.FORWARD
-            and dyn.repostSrcDynId
-            and before_normal
-        ):
-            await MomentStatService.incr_repost_count(
-                self.session, dyn.repostSrcDynId, -1
-            )
-        self.session.add(
-            _build_audit_log(
-                biz_type=InteractionBizTypeEnum.DYNAMIC,
-                biz_id=self.biz_id,
-                operator_mid=self.actor_mid,
-                to_status=ResourceAuditStatusEnum.REJECTED,
-                action=MomentAuditLogActionEnum.REJECT,
-                from_status=from_status,
-                reject_reason=reject_reason,
-                remark=remark,
-            )
+        await DynamicAuditMachine.run(
+            self.session,
+            dyn,
+            action=ModerationAction.REJECT,
+            actor_mid=self.actor_mid,
+            reason=reject_reason,
+            remark=remark,
+            flow="content_manual",
+            client_ip=getattr(self, "client_ip", None),
+            user_agent=getattr(self, "user_agent", None),
         )
         await self.session.commit()
         await self.session.refresh(dyn)
@@ -580,22 +543,23 @@ class DynamicBiz(BaseBiz):
         return int(dyn.mid)
 
     async def hide(self, *, operator_mid: int = 0, **kwargs) -> None:
-        """动态下架：动态 + Feed 置 hidden，并通知作者（资源已不存在时静默跳过）。"""
+        """动态下架：状态机 `report` 环节 HIDE（动态 + Feed 置 HIDDEN）+ 通知作者。
+
+        资源已不存在 / 已处于 HIDDEN 时静默跳过（`can_transition` 守卫）。
+        """
         dyn = await self._get_moment()
         if dyn is None or dyn.deletedAt is not None:
             return
-        if dyn.auditStatus is not ResourceAuditStatusEnum.HIDDEN:
-            dyn.auditStatus = ResourceAuditStatusEnum.HIDDEN
-        feed = (
-            await self.session.exec(
-                select(TResourceFeed).where(
-                    col(TResourceFeed.bizType) == InteractionBizTypeEnum.DYNAMIC,
-                    col(TResourceFeed.bizId) == self.biz_id,
-                )
-            )
-        ).one_or_none()
-        if feed is not None:
-            feed.auditStatus = ResourceAuditStatusEnum.HIDDEN
+        machine = DynamicAuditMachine()
+        if not machine.can_transition(dyn, ModerationAction.HIDE):
+            return
+        await machine.run(
+            self.session,
+            dyn,
+            action=ModerationAction.HIDE,
+            actor_mid=operator_mid,
+            flow="report",
+        )
         await self.session.commit()
         if dyn.mid:
             await self._notify_hide(operator_mid, dyn)

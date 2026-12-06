@@ -71,7 +71,9 @@ async def audit_dm(
     if state is None:
         return StandardResponse(code=400, msg="op 仅支持 pass/reject/hidden/restore")
 
-    ok = await DmAdminService.set_state(session, msgkey, state)
+    ok = await DmAdminService.set_state(
+        session, msgkey, state, operator_mid=user.mid
+    )
     if not ok:
         return StandardResponse(code=404, msg="私信不存在")
 
@@ -110,7 +112,7 @@ async def bulk_audit_dm(
         return StandardResponse(code=400, msg="msgkeys 不能为空或格式非法")
 
     success, failed = await DmAdminService.bulk_set_state(
-        session, msgkeys, state, note=req.note, notes=req.notes
+        session, msgkeys, state, note=req.note, notes=req.notes, operator_mid=user.mid
     )
     return StandardResponse(
         data=DmBulkAuditResp(

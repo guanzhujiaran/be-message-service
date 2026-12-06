@@ -19,7 +19,7 @@ from loguru import logger
 from sqlmodel import func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.models.db import TFavoriteFolder, TFolderCoverAudit
+from app.models.db import TFolderCoverAudit
 from app.models.enums import NotifyLevelEnum, ResourceAuditStatusEnum
 from app.models.schemas.audit import AuditStatisticsResp
 from app.models.schemas.folder_cover_audit import (
@@ -32,7 +32,15 @@ from app.services.moderation.audit_statistics import (
     agg_rows_to_resp,
     status_key,
 )
+from app.services.moderation.resources import FolderCoverAuditMachine
+from app.services.moderation.state_machine import (
+    ModerationAction,
+    StateTransitionError,
+)
 from app.services.user.account import PptrUser
+
+#: 新申请覆盖旧申请时，作废旧 pending 的固定原因
+SUPERSEDED_REASON = "已重新提交新申请"
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -81,8 +89,9 @@ class FolderCoverAuditService:
     ) -> int:
         """提交收藏夹封面审核申请。
 
-        同一收藏夹至多一条 pending：若该夹已存在 pending 记录，先将其置为
-        `rejected`（reason 固定为「已重新提交新申请」），再插入新记录（同事务）。
+        同一收藏夹至多一条 pending：若该夹已存在 pending 记录，先经状态机将其置为
+        `rejected`（原因固定为「已重新提交新申请」，同时落审核流水），再插入新记录
+        （同事务）。
 
         Returns:
             新插入记录的主键 pk。
@@ -96,13 +105,14 @@ class FolderCoverAuditService:
                 )
             )
         ).all()
-        now = datetime.now()
         for p in pending_rows:
-            p.auditStatus = ResourceAuditStatusEnum.REJECTED
-            p.auditReason = "已重新提交新申请"
-            p.auditedAt = now
-            p.updated_at = now
-            session.add(p)
+            await FolderCoverAuditMachine.run(
+                session,
+                p,
+                action=ModerationAction.REJECT,
+                actor_mid=uid,
+                reason=SUPERSEDED_REASON,
+            )
 
         row = TFolderCoverAudit(
             folderId=folder_id,
@@ -201,28 +211,21 @@ class FolderCoverAuditService:
         operator_mid: int,
         remark: str | None = None,
     ) -> FolderCoverAuditItem:
-        """审核通过：状态→approved，并把 newCover 写入收藏夹封面（同库同事务）+ 通知用户。"""
+        """审核通过：状态→normal（统一枚举），并把 newCover 写入收藏夹封面（同库同事务）+ 通知用户。"""
         row = await session.get(TFolderCoverAudit, pk)
         if row is None:
             raise ValueError("封面审核记录不存在")
-        if row.auditStatus is not ResourceAuditStatusEnum.AUDITING:
-            raise ValueError("该记录已处理，不能重复审核")
-
-        now = datetime.now()
-        row.auditStatus = ResourceAuditStatusEnum.NORMAL
-        row.auditOperatorMid = operator_mid
-        row.auditReason = remark
-        row.auditedAt = now
-        row.updated_at = now
-        session.add(row)
-
-        # 同库同事务：新封面写入公开收藏夹（保证状态与封面原子一致）
-        folder = await session.get(TFavoriteFolder, row.folderId)
-        if folder is None:
-            await session.rollback()
-            raise ValueError("收藏夹不存在")
-        folder.cover_url = row.newCover
-        session.add(folder)
+        # 状态迁移的唯一入口：迁移表校验 + 审核字段 + 写公开封面 + 统一审核流水（同事务）
+        try:
+            await FolderCoverAuditMachine.run(
+                session,
+                row,
+                action=ModerationAction.APPROVE,
+                actor_mid=operator_mid,
+                remark=remark,
+            )
+        except StateTransitionError as e:
+            raise ValueError("该记录已处理，不能重复审核") from e
 
         await session.commit()
         await session.refresh(row)
@@ -250,16 +253,18 @@ class FolderCoverAuditService:
         row = await session.get(TFolderCoverAudit, pk)
         if row is None:
             raise ValueError("封面审核记录不存在")
-        if row.auditStatus is not ResourceAuditStatusEnum.AUDITING:
-            raise ValueError("该记录已处理，不能重复审核")
+        try:
+            await FolderCoverAuditMachine.run(
+                session,
+                row,
+                action=ModerationAction.REJECT,
+                actor_mid=operator_mid,
+                reason=reason,
+                remark=remark,
+            )
+        except StateTransitionError as e:
+            raise ValueError("该记录已处理，不能重复审核") from e
 
-        now = datetime.now()
-        row.auditStatus = ResourceAuditStatusEnum.REJECTED
-        row.auditOperatorMid = operator_mid
-        row.auditReason = reason or remark
-        row.auditedAt = now
-        row.updated_at = now
-        session.add(row)
         await session.commit()
         await session.refresh(row)
         logger.info(
