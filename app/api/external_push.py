@@ -17,6 +17,7 @@
 from fastapi import APIRouter
 
 from app.core.broker import broker, message_exchange, message_queue
+from app.core.database import SessionDep
 from app.dependencies import CurrentUser
 from app.models import (
     FeedbackRequest,
@@ -26,6 +27,7 @@ from app.models import (
     TestPushRequest,
     TestPushResponse,
 )
+from app.services.feedback import persist_generic_feedback
 from app.services.message.external.push import PushMessageService
 from app.services.message.external.push_helper import format_user_label, merge_config
 
@@ -121,17 +123,27 @@ async def test_push(req: TestPushRequest, user: CurrentUser) -> StandardResponse
 
 
 @router.post("/feedback", response_model=StandardResponse, summary="提交用户反馈")
-async def submit_feedback(req: FeedbackRequest, user: CurrentUser) -> StandardResponse:
-    """前端提交反馈，仅推送到站长自己的推送设置（全局 message_config）。
+async def submit_feedback(
+    req: FeedbackRequest, user: CurrentUser, session: SessionDep
+) -> StandardResponse:
+    """前端「反馈bug」弹窗提交反馈：统一落库 + 推送到站长自己的推送设置。
 
-    不接收也不使用调用方传入的 per-user 渠道配置，固定回落到 message-service 的
-    全局环境变量配置（MESSAGE_CONFIG），确保反馈只发到站长本人。
-    标题包含来源（source）与用户标签，便于区分反馈来自哪个页面 / 哪位用户。
-
-    微服务间完全互信，不做令牌校验。
+    2.73.0 起所有反馈统一由 be-message 管理：先写入 ``TUserFeedback``
+    （可在管理端反馈页查看 / 处理），再按全局 ``MESSAGE_CONFIG`` 推送站长。
+    本接口保留原路径以兼容旧前端；新代码请使用
+    ``POST /api/v1/message/feedback/submit``（支持游客与富上下文）。
     """
     if not req.content or not req.content.strip():
         return StandardResponse(code=400, msg="反馈内容不能为空")
+
+    # 统一落库（管理端可查），推送仍沿用「用户反馈|来源 + 用户标签」标题格式
+    await persist_generic_feedback(
+        session,
+        user,
+        content=req.content,
+        contact=req.contact,
+        source=req.source,
+    )
 
     label = format_user_label(user)
     source = req.source.strip() if req.source else ""
@@ -155,17 +167,19 @@ async def submit_feedback(req: FeedbackRequest, user: CurrentUser) -> StandardRe
     try:
         sent = await service.send(title, content)
         if not sent:
+            # 已落库成功，推送只是增强：没有配置渠道也视为提交成功
             return StandardResponse(
-                code=400,
-                msg="站长未配置任何推送渠道，反馈无法送达",
-                data=TestPushResponse(success=False, message="无可用推送渠道"),
+                data=TestPushResponse(
+                    success=True, message="反馈已保存（站长未配置推送渠道）"
+                ),
             )
         return StandardResponse(
             data=TestPushResponse(success=True, message="反馈已提交给站长"),
         )
     except Exception as e:
+        # 落库已成功，推送失败不回滚、不报错，避免用户重复提交
         return StandardResponse(
-            code=500,
-            msg=f"提交反馈失败: {e}",
-            data=TestPushResponse(success=False, message=str(e)),
+            data=TestPushResponse(
+                success=True, message=f"反馈已保存（推送失败：{e}）"
+            ),
         )

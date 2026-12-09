@@ -43,6 +43,7 @@ from app.api.dm_admin import router as dm_admin_router
 from app.api.event import router as event_router
 from app.api.external_push import router as push_router
 from app.api.favorite import router as favorite_router
+from app.api.feedback import router as feedback_router
 from app.api.folder_cover_audit import router as folder_cover_audit_router
 from app.api.follow import router as follow_router
 from app.api.message_admin import router as message_admin_router
@@ -355,6 +356,7 @@ app.include_router(space_router)
 app.include_router(audit_router)
 app.include_router(moment_topic_audit_router)
 app.include_router(favorite_router)
+app.include_router(feedback_router)
 app.include_router(notify_router)
 app.include_router(event_router)
 app.include_router(dm_router)

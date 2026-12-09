@@ -24,6 +24,7 @@ from app.models.db.favorite_tbl import (
     TFavoriteFolder,
     TResourceFavorite,
 )
+from app.models.db.feedback_tbl import TUserFeedback
 from app.models.db.feed_event_tbl import TFeedEventLog
 from app.models.db.feed_impression_tbl import TFeedImpression
 from app.models.db.folder_cover_audit_tbl import TFolderCoverAudit
@@ -102,6 +103,8 @@ __all__ = [  # noqa: RUF022
     "TFolderCoverAudit",
     # 用户资料审核（2.72.0：昵称 / 签名，先发后审）
     "TUserProfileAudit",
+    # 用户反馈（全站统一：用户端提交 + 管理端 CRUD）
+    "TUserFeedback",
     # 统一举报（2.14.0）
     "TUserReport",
     # 运行时系统配置（2.64.0）
