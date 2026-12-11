@@ -42,6 +42,7 @@ from app.services.interaction_actions.base_biz import (
 )
 from app.services.interaction_actions.resources import (
     CommentBiz,
+    DataReportBiz,
     DynamicBiz,
     LotteryBiz,
     OthersLotDynBiz,
@@ -56,6 +57,7 @@ from app.services.interaction_actions.resources import (
 __all__ = [
     "BaseBiz",
     "CommentBiz",
+    "DataReportBiz",
     "DynamicBiz",
     "InteractionAclScopeEnum",
     "InteractionActionError",

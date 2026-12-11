@@ -52,6 +52,11 @@ def build_comment_source(
         )
     elif type_ == InteractionBizTypeEnum.DYNAMIC:
         external_url = f"https://t.bilibili.com/{oid}"
+    elif type_ == InteractionBizTypeEnum.DATA_REPORT:
+        # 2.73.0：数据报告（系统生成）按 reportId 定位
+        url = build_route_target(
+            FrontendRouteEnum.DATA_REPORT_DETAIL, {"reportId": oid, "rpid": rpid}
+        )
 
     return AuditSourceInfo(
         kind="comment",

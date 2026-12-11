@@ -39,6 +39,8 @@ _BIZ_TYPE_LABEL: dict[InteractionBizTypeEnum, str] = {
     InteractionBizTypeEnum.USER: "用户",
     # 2.61.0：第三方抽奖动态（bizId = t_lotdyninfo.dynId，与「抽奖」是两个命名空间）
     InteractionBizTypeEnum.OTHERS_LOT_DYN: "第三方抽奖",
+    # 2.73.0：数据报告（周报 / 月报，bizId = data_report.reportId；系统生成，无个人作者）
+    InteractionBizTypeEnum.DATA_REPORT: "数据报告",
 }
 
 #: 事件来源实体类型 ↔ biz_type（无对应关系的成员不入表，查询返回 ``None``）。
@@ -57,6 +59,8 @@ _COMMENT_TYPE_TO_BIZ_TYPE: dict[InteractionBizTypeEnum, InteractionBizTypeEnum] 
     InteractionBizTypeEnum.LOTTERY: InteractionBizTypeEnum.LOTTERY,
     # 2.61.0：第三方抽奖动态有独立评论区（type = others_lot_dyn）
     InteractionBizTypeEnum.OTHERS_LOT_DYN: InteractionBizTypeEnum.OTHERS_LOT_DYN,
+    # 2.73.0：数据报告有独立评论区（type = data_report）
+    InteractionBizTypeEnum.DATA_REPORT: InteractionBizTypeEnum.DATA_REPORT,
 }
 
 

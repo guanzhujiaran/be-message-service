@@ -79,6 +79,11 @@ _JUMP_ROUTE_MAP: dict[InteractionBizTypeEnum, tuple[FrontendRouteEnum, str]] = {
         FrontendRouteEnum.OTHERS_LOT_DYN_DETAIL,
         "dynId",
     ),
+    # 2.73.0：数据报告（系统生成，bizId = data_report.reportId）
+    InteractionBizTypeEnum.DATA_REPORT: (
+        FrontendRouteEnum.DATA_REPORT_DETAIL,
+        "reportId",
+    ),
 }
 
 

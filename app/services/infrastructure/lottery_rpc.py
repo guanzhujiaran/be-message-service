@@ -21,6 +21,8 @@ from bili_common.rpc.lottery import (
     CheckLotteryExistRpcResult,
     CheckOthersLotDynExistRpcParams,
     CheckOthersLotDynExistRpcResult,
+    CheckDataReportExistRpcParams,
+    CheckDataReportExistRpcResult,
 )
 from loguru import logger
 
@@ -257,6 +259,99 @@ class LotteryRpcClient:
                     jump_url=item.jumpUrl,
                     author_mid=item.authorMid,
                     author_name=item.authorName,
+                ),
+            )
+            for item in result.items
+            if item.exists
+        )
+
+
+    # ==================== 数据报告（2.73.0）====================
+
+    async def _check_report(
+        self, report_ids: int | str | list[int] | list[str]
+    ) -> CheckDataReportExistRpcResult | None:
+        """调 check_data_report_exist RPC；失败 / 未连接返回 None（弱依赖降级）。
+
+        与 `_check` / `_check_others` 同构：单值按 reportId 处理，列表批量查询。
+        """
+        if isinstance(report_ids, (int, str)):
+            single = True
+            ids = [int(report_ids)]
+        else:
+            single = False
+            ids = [int(x) for x in dict.fromkeys(report_ids)]
+        routing_key = routing_key_for(RpcMethodName.CHECK_DATA_REPORT_EXIST)
+        payload = (
+            CheckDataReportExistRpcParams(report_id=ids[0]).model_dump()
+            if single
+            else CheckDataReportExistRpcParams(report_ids=ids).model_dump()
+        )
+        try:
+            if not self._client.connected:
+                logger.warning("[LotteryRpcClient] 抽奖 RPC 未连接，按不存在处理")
+                return None
+            raw = await self._client.call(routing_key, payload, timeout=5.0)
+        except TimeoutError:
+            logger.warning(f"[LotteryRpcClient] check_data_report_exist 超时: {ids}")
+            return None
+        except Exception as e:
+            logger.warning(f"[LotteryRpcClient] check_data_report_exist 调用失败: {e}")
+            return None
+        try:
+            resp = StandardResponse.model_validate(raw)
+        except Exception as e:
+            logger.warning(
+                f"[LotteryRpcClient] check_data_report_exist 响应解析失败: {e}"
+            )
+            return None
+        if resp.code != 0 or resp.data is None:
+            return None
+        try:
+            return CheckDataReportExistRpcResult.model_validate(resp.data)
+        except Exception as e:
+            logger.warning(
+                f"[LotteryRpcClient] check_data_report_exist 结果解析失败: {e}"
+            )
+            return None
+
+    async def data_report_exists(self, report_id: int) -> bool:
+        """校验数据报告是否存在（弱依赖：RPC 失败 / 未连接返回 False）。"""
+        result = await self._check_report(report_id)
+        return bool(result and result.exists)
+
+    async def get_existing_data_report_ids(
+        self, report_ids: list[int]
+    ) -> set[int] | None:
+        """批量校验数据报告是否存在。
+
+        Returns:
+            ``set[存在的 reportId]``：RPC 成功；``None``：RPC 失败 / 未连接（弱依赖，
+            调用方应降级放行，不可将失败误判为「全部不存在」）。
+        """
+        if not report_ids:
+            return set()
+        result = await self._check_report(report_ids)
+        if result is None or not result.items:
+            return None
+        return {item.report_id for item in result.items if item.exists}
+
+    async def get_data_report_details(
+        self, report_ids: list[int]
+    ) -> Indexed[ResourceDisplay]:
+        """批量获取报告展示信息（标题 / 跳转链接）；失败返回空集合（弱依赖）。"""
+        if not report_ids:
+            return Indexed.empty()
+        result = await self._check_report(report_ids)
+        if result is None or not result.items:
+            return Indexed.empty()
+        return Indexed.of(
+            (
+                int(item.report_id),
+                ResourceDisplay(
+                    name=item.title or None,
+                    cover=item.cover or None,
+                    jump_url=item.jumpUrl or None,
                 ),
             )
             for item in result.items

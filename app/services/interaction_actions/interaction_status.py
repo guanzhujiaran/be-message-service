@@ -153,6 +153,15 @@ class InteractionStatusService:
             existing = (
                 set(biz_ids) if found is None else {str(v) for v in found}
             )
+        elif biz_type == InteractionBizTypeEnum.DATA_REPORT:
+            from app.services.infrastructure.lottery_rpc import get_lottery_rpc_client
+
+            id_ints = [v for v in map(_to_int_or_none, biz_ids) if v is not None]
+            client = await get_lottery_rpc_client()
+            found = await client.get_existing_data_report_ids(id_ints)
+            existing = (
+                set(biz_ids) if found is None else {str(v) for v in found}
+            )
         else:
             existing = set(biz_ids)
         missing = [_id for _id in biz_ids if _id not in existing]
@@ -191,6 +200,7 @@ class InteractionStatusService:
             if biz_type in (
                 InteractionBizTypeEnum.LOTTERY,
                 InteractionBizTypeEnum.OTHERS_LOT_DYN,
+                InteractionBizTypeEnum.DATA_REPORT,
             ):
                 subjects = (
                     await session.exec(
