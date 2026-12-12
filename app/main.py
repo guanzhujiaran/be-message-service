@@ -36,6 +36,7 @@ from app.api.ban import router as ban_router
 from app.api.comment import router as comment_router
 from app.api.comment_admin import router as comment_admin_router
 from app.api.crawler_llm_admin import router as crawler_llm_admin_router
+from app.api.crawler_build_admin import router as crawler_build_admin_router
 from app.api.crawler_push_admin import router as crawler_push_admin_router
 from app.api.crawler_service_admin import router as crawler_service_admin_router
 from app.api.dm import router as dm_router
@@ -376,6 +377,7 @@ app.include_router(avatar_audit_router)
 app.include_router(folder_cover_audit_router)
 app.include_router(user_profile_audit_router)
 app.include_router(crawler_llm_admin_router)
+app.include_router(crawler_build_admin_router)
 app.include_router(crawler_push_admin_router)
 app.include_router(crawler_service_admin_router)
 
