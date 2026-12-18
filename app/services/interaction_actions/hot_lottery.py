@@ -2,8 +2,10 @@
 
 支持三种口径（``rank_by``）：
 - ``site``（默认）：统计窗口（默认近 7 天）内 ``TInteractionViewLog``（bizType=lottery）
-  按资源统计**去重浏览人数**（每用户每资源一行，``COUNT(*)`` 即人数）降序；
-- ``site_third``：同上口径，但只统计第三方抽奖动态（bizType=others_lot_dyn，bizId=dynId）；
+  按资源统计**去重浏览人数**（每用户每资源一行，``COUNT(*)`` 即人数）降序，且仅保留
+  尚未开奖的官方 / 预约 / 充电抽奖（经 crawler ``GetHotLotteryActiveIds`` 过滤）；
+- ``site_third``：同上口径，但只统计第三方抽奖动态（bizType=others_lot_dyn，bizId=dynId），
+  同样只保留未开奖动态（近 7 天发布近似口径）；
 - ``bili``：crawler 抓取时 ``lotdata.participants`` 降序，仅统计进行中的
   官方 / 预约 / 充电抽奖，避免历史抽奖霸榜。
 
@@ -64,12 +66,18 @@ class HotLotteryService:
             ``(当前页榜单, 符合口径的总条数)``。窗口内无浏览记录时为 ``([], 0)``；
             卡片取不到的项被剔除，因此当前页条数可能少于 ``page_size``。
         """
+        active_ids = (
+            await get_crawler_query_client().get_hot_lottery_active_ids()
+        ).lottery_ids
+        if not active_ids:
+            return [], 0
         recent_viewers, total = await HotLotteryService._recent_viewer_page(
             session,
             InteractionBizTypeEnum.LOTTERY,
             window_days=window_days,
             offset=(page - 1) * page_size,
             page_size=page_size,
+            allowed_biz_ids=active_ids,
         )
         if not recent_viewers:
             return [], total
@@ -102,12 +110,18 @@ class HotLotteryService:
         ``others_lot_dyn``（bizId = B 站动态 dynId）与卡片回捞接口
         （``GetOthersLotDynDetailList``）。
         """
+        active_ids = (
+            await get_crawler_query_client().get_hot_lottery_active_ids()
+        ).others_lot_dyn_ids
+        if not active_ids:
+            return [], 0
         recent_viewers, total = await HotLotteryService._recent_viewer_page(
             session,
             InteractionBizTypeEnum.OTHERS_LOT_DYN,
             window_days=window_days,
             offset=(page - 1) * page_size,
             page_size=page_size,
+            allowed_biz_ids=active_ids,
         )
         if not recent_viewers:
             return [], total
@@ -171,6 +185,7 @@ class HotLotteryService:
         window_days: int,
         offset: int,
         page_size: int,
+        allowed_biz_ids: frozenset[int] | None = None,
     ) -> tuple[dict[int, int], int]:
         """窗口内浏览记录分页聚合：``({bizId: 去重浏览人数}, 符合口径的资源总数)``。
 
@@ -178,14 +193,23 @@ class HotLotteryService:
         等价于「窗口内至少访问过一次」。时间边界按服务端本地时区计算，与库内
         TIMESTAMP 直接比较（与汇总类接口一致）。
 
+        ``allowed_biz_ids`` 非空时只统计这些资源（热门榜用于过滤掉已开奖资源，
+        保证分页与 total 口径一致）；为空集合时直接返回空结果。
+
         ``total`` 用 ``COUNT(DISTINCT bizId)`` 统计资源数（不是浏览记录行数），
         与 ``GROUP BY bizId`` 的行数口径一致，供前端渲染页码。
         """
         since = datetime.now() - timedelta(days=window_days)
-        conditions = (
+        conditions = [
             col(TInteractionViewLog.bizType) == biz_type,
             col(TInteractionViewLog.lastViewAt) >= since,
-        )
+        ]
+        if allowed_biz_ids is not None:
+            if not allowed_biz_ids:
+                return {}, 0
+            conditions.append(
+                col(TInteractionViewLog.bizId).in_(list(allowed_biz_ids))
+            )
         total = int(
             (
                 await session.exec(

@@ -16,6 +16,7 @@ crawler 的**只读查询服务**（`query_main`，`GetLotteryDetailList`）批�
 """
 
 import time
+from dataclasses import dataclass
 
 import httpx
 from bili_common.rpc.lottery import (
@@ -29,7 +30,7 @@ from loguru import logger
 from app.core.config import settings
 from app.services.common.indexed import Indexed
 
-__all__ = ["CrawlerQueryClient", "get_crawler_query_client"]
+__all__ = ["CrawlerQueryClient", "HotLotteryActiveIds", "get_crawler_query_client"]
 
 #: crawler 抽奖卡片批量详情路由（只读查询服务）
 _LOTTERY_DETAIL_LIST_PATH = "/api/v1/lottery_database/bili/GetLotteryDetailList"
@@ -37,12 +38,28 @@ _LOTTERY_DETAIL_LIST_PATH = "/api/v1/lottery_database/bili/GetLotteryDetailList"
 _TOP_LOTTERY_BY_PARTICIPANTS_PATH = (
     "/api/v1/lottery_database/bili/GetTopLotteryByParticipants"
 )
+#: crawler 热门抽奖榜未开奖过滤用的进行中资源主键路由（只读查询服务）
+_HOT_LOTTERY_ACTIVE_IDS_PATH = (
+    "/api/v1/lottery_database/bili/GetHotLotteryActiveIds"
+)
 #: crawler 第三方抽奖动态卡片批量详情路由（只读查询服务，热门榜 site_third 口径）
 _OTHERS_LOT_DYN_DETAIL_LIST_PATH = (
     "/api/v1/lottery_database/bili/GetOthersLotDynDetailList"
 )
 #: 单次 lottery_ids 上限（与 crawler 侧 LOTTERY_DETAIL_BATCH_LIMIT 保持一致）
 _BATCH_LIMIT = 50
+
+
+@dataclass(frozen=True, slots=True)
+class HotLotteryActiveIds:
+    """热门抽奖榜未开奖过滤所需的进行中资源主键集合。"""
+
+    lottery_ids: frozenset[int]
+    others_lot_dyn_ids: frozenset[int]
+
+    @classmethod
+    def empty(cls) -> "HotLotteryActiveIds":
+        return cls(lottery_ids=frozenset(), others_lot_dyn_ids=frozenset())
 
 
 class CrawlerQueryClient:
@@ -195,6 +212,47 @@ class CrawlerQueryClient:
         except (TypeError, ValueError):
             total = len(cards.items)
         return cards.items, max(total, len(cards.items))
+
+    async def get_hot_lottery_active_ids(self) -> HotLotteryActiveIds:
+        """取热门抽奖榜「未开奖」过滤用的进行中资源主键（弱依赖：失败返回空集合）。
+
+        Returns:
+            ``HotLotteryActiveIds``（官方 / 预约 / 充电抽奖 lottery_id 集合 + 近 7 天
+            第三方抽奖动态 dynId 集合）；调用失败 / 解析失败返回空集合，调用方据此让
+            榜单退化为空态，而不是把已开奖资源放进榜单。
+        """
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url, timeout=self._timeout
+            ) as client:
+                resp = await client.get(
+                    _HOT_LOTTERY_ACTIVE_IDS_PATH,
+                    params={"t": int(time.time())},
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+        except Exception as e:
+            logger.warning(
+                f"[CrawlerQueryClient] GetHotLotteryActiveIds 调用失败"
+                f"（弱依赖降级）: {e}"
+            )
+            return HotLotteryActiveIds.empty()
+
+        try:
+            data = payload.get("data") or {}
+            return HotLotteryActiveIds(
+                lottery_ids=frozenset(
+                    int(i) for i in (data.get("lottery_ids") or [])
+                ),
+                others_lot_dyn_ids=frozenset(
+                    int(i) for i in (data.get("others_lot_dyn_ids") or [])
+                ),
+            )
+        except Exception as e:
+            logger.warning(
+                f"[CrawlerQueryClient] GetHotLotteryActiveIds 响应解析失败: {e}"
+            )
+            return HotLotteryActiveIds.empty()
 
 
 #: 全局单例（base_url / timeout 在进程启动时从 settings 读取）

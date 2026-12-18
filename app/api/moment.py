@@ -485,8 +485,10 @@ async def interaction_hot_lotteries(
 
     口径（``rank_by``）：
     - ``site``（默认）：窗口内 ``TInteractionViewLog``（bizType=lottery）按资源统计
-      去重浏览人数（每用户每资源一行，``COUNT``）降序，仅官方 / 预约 / 充电抽奖；
-    - ``site_third``：同口径但只看第三方抽奖动态（bizType=others_lot_dyn，bizId=dynId）；
+      去重浏览人数（每用户每资源一行，``COUNT``）降序，仅官方 / 预约 / 充电抽奖，
+      且只保留尚未开奖的抽奖；
+    - ``site_third``：同口径但只看第三方抽奖动态（bizType=others_lot_dyn，bizId=dynId），
+      同样只保留未开奖动态；
     - ``bili``：crawler 抓取时 ``lotdata.participants`` 降序，仅统计进行中的
       官方 / 预约 / 充电抽奖。
 
