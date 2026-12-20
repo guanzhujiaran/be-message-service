@@ -381,6 +381,7 @@ class DmSessionObject:
                     audit_result,
                     subject_label="私信",
                     content_excerpt=req.content,
+                    jump_url=f"/app/user-center/appeal?bizType=dm&bizId={msgkey}",
                 )
             except Exception as e:
                 logger.warning(f"私信未通过审核通知投递失败（弱依赖，已忽略）: {e}")

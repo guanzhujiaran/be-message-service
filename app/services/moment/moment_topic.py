@@ -351,6 +351,9 @@ class MomentTopicService:
                     audit_result,
                     subject_label="话题",
                     content_excerpt=f"{topic_name} {req.topicDesc or ''}".strip(),
+                    jump_url=(
+                        f"/app/user-center/appeal?bizType=topic&bizId={topic.topicId}"
+                    ),
                 )
             except Exception as e:
                 logger.warning(f"话题审核通知投递失败（弱依赖，已忽略）: {e}")
