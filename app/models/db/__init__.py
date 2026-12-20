@@ -31,6 +31,7 @@ from app.models.db.folder_cover_audit_tbl import TFolderCoverAudit
 from app.models.db.follow_tag_tbl import UserFollowTag, UserFollowTagUser
 from app.models.db.follow_tbl import UserFollow
 from app.models.db.interaction_tbl import TInteractionStat, TInteractionViewLog
+from app.models.db.resource_appeal_tbl import TResourceAppeal
 from app.models.db.moment_tbl import (
     MomentAuthorQuality,
     TMoment,

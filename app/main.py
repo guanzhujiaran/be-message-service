@@ -30,13 +30,14 @@ from fastapi import FastAPI, Request, Response
 from faststream.rabbit import RabbitBroker
 from loguru import logger
 
+from app.api.appeal import router as appeal_router
 from app.api.audit import router as audit_router
 from app.api.avatar_audit import router as avatar_audit_router
 from app.api.ban import router as ban_router
 from app.api.comment import router as comment_router
 from app.api.comment_admin import router as comment_admin_router
-from app.api.crawler_llm_admin import router as crawler_llm_admin_router
 from app.api.crawler_build_admin import router as crawler_build_admin_router
+from app.api.crawler_llm_admin import router as crawler_llm_admin_router
 from app.api.crawler_push_admin import router as crawler_push_admin_router
 from app.api.crawler_service_admin import router as crawler_service_admin_router
 from app.api.dm import router as dm_router
@@ -76,9 +77,6 @@ from app.core.migration import run_alembic_pptr_upgrade, run_alembic_upgrade
 from app.core.sharding import ensure_current_month_shards
 from app.core.viewer_context import bind_viewer, reset_viewer
 
-# IP 属地解析 RPC（message.geoip.rpc.*）：RPA 等按需查属地，mmdb 只留在本服务
-from app.mq.router import router as mq_router
-
 # ==================== MQ 订阅者注册（副作用 import，必须保留）====================
 # 所有消费者 / RPC 服务端都用 `@router.subscriber(...)` 在**模块 import 时**注册；
 # 漏掉这些 import 时 broker 里一条订阅都没有 —— 表现为：`message_exchange` 不被声明
@@ -97,6 +95,9 @@ from app.mq.consumers import (
     external_push,
     interaction_view,
 )
+
+# IP 属地解析 RPC（message.geoip.rpc.*）：RPA 等按需查属地，mmdb 只留在本服务
+from app.mq.router import router as mq_router
 from app.services.infrastructure.rpa_rpc import rpa_rpc_client
 
 # 业务日志统一输出到 stderr（容器日志由 docker logs 收集持久化）；
@@ -355,6 +356,7 @@ app.include_router(moment_feed_router)
 app.include_router(moment_audit_router)
 app.include_router(space_router)
 app.include_router(audit_router)
+app.include_router(appeal_router)
 app.include_router(moment_topic_audit_router)
 app.include_router(favorite_router)
 app.include_router(feedback_router)

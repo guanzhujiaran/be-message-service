@@ -1,5 +1,11 @@
 """接口层数据模型（请求体 / 响应体 / MQ 载体）集中导出。"""
 
+from app.models.schemas.appeal import (
+    AppealItem,
+    AppealListResp,
+    AppealReviewReq,
+    AppealSubmitReq,
+)
 from app.models.schemas.audit import AuditSourceInfo
 from app.models.schemas.avatar_audit import (
     AvatarAuditApproveReq,
@@ -147,10 +153,6 @@ from app.models.schemas.follow import (
     FollowUserBrief,
 )
 from app.models.schemas.interaction import InteractionStatusItem, InteractionStatusResp
-from app.models.schemas.user_profile_audit import (
-    UserProfileAuditItem,
-    UserProfileAuditListResp,
-)
 from app.models.schemas.mq import (
     DmContentPayload,
     DmNotifyPayload,
@@ -208,6 +210,10 @@ from app.models.schemas.sys_config import (
 from app.models.schemas.user_brief import (
     UserBriefOut,
 )
+from app.models.schemas.user_profile_audit import (
+    UserProfileAuditItem,
+    UserProfileAuditListResp,
+)
 from app.models.schemas.user_records import (
     UserActLogItem,
     UserActLogListResp,
@@ -216,6 +222,11 @@ from app.models.schemas.user_records import (
 )
 
 __all__ = [
+    # 资源申诉（D 组）
+    "AppealItem",
+    "AppealListResp",
+    "AppealReviewReq",
+    "AppealSubmitReq",
     # 审核通用
     "AuditSourceInfo",
     "AvatarAuditApproveReq",

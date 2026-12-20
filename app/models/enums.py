@@ -269,6 +269,14 @@ class ResourceAuditStatusEnum(IntEnumAutoDoc):
     DELETED = 5
 
 
+class AppealStatusEnum(IntEnumAutoDoc):
+    """资源申诉单状态（D 组申诉闭环）。"""
+
+    PENDING = 1
+    APPROVED = 2
+    REJECTED = 3
+
+
 class AuditNoticeOutcomeEnum(StrEnum):
     """审核结果站内通知的结果类型（统一文案用，2.71.0）。
 
@@ -373,6 +381,7 @@ class FrontendRouteEnum(StrEnum):
 
 
 __all__ = [
+    "AppealStatusEnum",
     "AuditNoticeOutcomeEnum",
     "BanDurationTypeEnum",
     "BanServiceEnum",
