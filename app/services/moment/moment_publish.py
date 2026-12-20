@@ -339,6 +339,7 @@ def _persist_resource_feed(
 
 
 async def _decide_content_audit(
+    session,
     mid: int,
     content_text: str | None,
     now: datetime,
@@ -351,9 +352,17 @@ async def _decide_content_audit(
     - PASS：返回 NORMAL（自动直发公域，pubTime=now）。
     """
     from app.services.audit import audit_text as audit_moment_text
+    from app.services.audit import resolve_user_risk
     from app.services.audit.notify import send_audit_notice
 
-    audit_result = audit_moment_text(content_text) if content_text else None
+    audit_result = (
+        audit_moment_text(
+            content_text,
+            risk=await resolve_user_risk(session, mid, "moment"),
+        )
+        if content_text
+        else None
+    )
     if audit_result is not None and audit_result.rejected:
         try:
             await send_audit_notice(
@@ -508,7 +517,7 @@ class MomentPublishService:
         content_text = _nodes_to_text(nodes)
         # 8.x 内容审核：PASS 自动直发公域(normal)、REJECT 拒绝并通知、AUDIT 进人工
         audit_status, pub_time, feed_status = await _decide_content_audit(
-            mid, content_text, now
+            session, mid, content_text, now
         )
         # 2.22.0：多话题——主话题写 TMoment.topicId（=topics[0]），全部写 TMomentTopicRel
         topic_id = topics[0].topicId if topics else None
@@ -601,7 +610,7 @@ class MomentPublishService:
         content_text = _nodes_to_text(nodes)
         # 8.x 内容审核：PASS 自动直发公域(normal)、REJECT 拒绝并通知、AUDIT 进人工
         audit_status, pub_time, feed_status = await _decide_content_audit(
-            mid, content_text, now
+            session, mid, content_text, now
         )
         # 2.22.0：多话题——主话题写 TMoment.topicId（=topics[0]），全部写 TMomentTopicRel
         topic_id = topics[0].topicId if topics else None
@@ -690,7 +699,7 @@ class MomentPublishService:
         content_text = _nodes_to_text(nodes)
         # 8.x 内容审核：PASS 自动直发公域(normal)、REJECT 拒绝并通知、AUDIT 进人工
         audit_status, pub_time, feed_status = await _decide_content_audit(
-            mid, content_text, now
+            session, mid, content_text, now
         )
 
         dyn = TMoment(

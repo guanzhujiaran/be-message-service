@@ -67,6 +67,7 @@ from app.models.schemas import (
     DmSessionItem,
     DmSessionListResp,
 )
+from app.services.audit import audit_text, resolve_user_risk, send_audit_notice
 from app.services.message.dm.dm_content import DmContentService
 from app.services.message.insite.activity import ActivityService
 from app.services.message.insite.notify import NotifyService
@@ -298,12 +299,23 @@ class DmSessionObject:
         msg_ts = parse_timestamp_ms(msgkey)
         preview = _preview(req.content, req.msg_type)
 
-        # ---- 0. 先审后发开关 ----
-        is_auditing = settings.dm_pre_audit
-        audit_state = (
-            ResourceAuditStatusEnum.AUDITING
-            if is_auditing
-            else ResourceAuditStatusEnum.NORMAL
+        # ---- 0. 统一审核：敏感词 / 链接 / 用户风控（先严后宽）----
+        # REJECT 落库但不投递：不增接收方未读、不更新会话预览；对接收方不可见。
+        # AUDIT 沿用既有先审后发路径（含全局 dm_pre_audit 开关）；PASS 正常投递。
+        audit_result = audit_text(
+            req.content,
+            risk=await resolve_user_risk(self.session, sender_mid, "dm"),
+        )
+        if audit_result.rejected:
+            audit_state = ResourceAuditStatusEnum.REJECTED
+        elif audit_result.need_manual or settings.dm_pre_audit:
+            audit_state = ResourceAuditStatusEnum.AUDITING
+        else:
+            audit_state = ResourceAuditStatusEnum.NORMAL
+        is_auditing = audit_state == ResourceAuditStatusEnum.AUDITING
+        is_rejected = audit_state == ResourceAuditStatusEnum.REJECTED
+        receiver_preview = (
+            "[私信未通过审核]" if is_rejected else "[私信审核中]" if is_auditing else preview
         )
 
         # ---- 拦截：任一向黑名单关系 → 直接拒绝发送 ----
@@ -347,6 +359,7 @@ class DmSessionObject:
                     preview=preview,
                     is_auditing=is_auditing,
                     audit_state=audit_state,
+                    receiver_preview=receiver_preview,
                     is_stranger=is_stranger,
                     filtered=filtered,
                 )
@@ -360,8 +373,18 @@ class DmSessionObject:
                     f"回滚重试 {attempt + 1}/{_DM_DEADLOCK_RETRIES}"
                 )
 
-        # 进入审核态：弱依赖地通知发送者（不影响发送主流程）
-        if is_auditing:
+        # 自动拒绝 / 进入审核态：弱依赖地通知发送者（不影响发送主流程）
+        if is_rejected:
+            try:
+                await send_audit_notice(
+                    sender_mid,
+                    audit_result,
+                    subject_label="私信",
+                    content_excerpt=req.content,
+                )
+            except Exception as e:
+                logger.warning(f"私信未通过审核通知投递失败（弱依赖，已忽略）: {e}")
+        elif is_auditing:
             try:
                 await NotifyService.send_to_user(
                     sender_mid,
@@ -411,6 +434,7 @@ class DmSessionObject:
         preview: str,
         is_auditing: bool,
         audit_state: ResourceAuditStatusEnum,
+        receiver_preview: str,
         is_stranger: bool,
         filtered: bool,
     ) -> None:
@@ -476,12 +500,12 @@ class DmSessionObject:
                 self._upsert_peer_row,
                 {
                     "msgkey": msgkey,
-                    "preview": "[私信审核中]" if is_auditing else preview,
+                    "preview": receiver_preview,
                     "msg_ts": msg_ts,
                     "sender_uid": sender_mid,
                     # 审核中：先不发未读红点，待管理端通过后再在 set_state 里补；
                     # 陌生人分类同理（即便被拦截，处于审核态也不计未读）。
-                    "incr_unread": not is_auditing,
+                    "incr_unread": audit_state == ResourceAuditStatusEnum.NORMAL,
                     "talker_name": sender_name,
                     "talker_avatar": None,
                     "relation": DmRelationEnum.STRANGER,
@@ -548,9 +572,12 @@ class DmSessionObject:
             DmMessageIndex.owner_mid == owner_mid,
             DmMessageIndex.talker_mid == talker_mid,
             DmMessageIndex.msg_status != DmMsgStatusEnum.DELETED,
-            # 先审后发：审核中的私信对「非发送者」不可见，发送者本人始终可见
+            # 先审后发 / 自动拒绝：审核中与被拒的私信对「非发送者」不可见，
+            # 发送者本人始终可见（被拒内容仍可自查，但不会投递给对方）
             or_(
-                DmMessageIndex.auditStatus != ResourceAuditStatusEnum.AUDITING,
+                col(DmMessageIndex.auditStatus).notin_(
+                    [ResourceAuditStatusEnum.AUDITING, ResourceAuditStatusEnum.REJECTED]
+                ),
                 DmMessageIndex.sender_uid == owner_mid,
             ),
         ]

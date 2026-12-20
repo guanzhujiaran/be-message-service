@@ -122,13 +122,14 @@ class FavoriteFolderAction:
         folder_id = await generate_moment_id()
         final_name = name.strip() or "未命名收藏夹"
         # 内容审核：收藏夹名称 / 描述（命中违规即拒绝，作者即本人，无跨人通知）
-        from app.services.audit import audit_text
+        from app.services.audit import audit_text, resolve_user_risk
 
-        name_res = audit_text(final_name, check_link=False)
+        risk = await resolve_user_risk(session, self.actor_mid, "folder")
+        name_res = audit_text(final_name, risk=risk, check_link=False)
         if name_res.rejected:
             raise ValueError(f"收藏夹名称未通过审核：{name_res.reason}")
         if description:
-            desc_res = audit_text(description)
+            desc_res = audit_text(description, risk=risk)
             if desc_res.rejected:
                 raise ValueError(f"收藏夹描述未通过审核：{desc_res.reason}")
         session.add(
@@ -183,17 +184,18 @@ class FavoriteFolderAction:
         if row is None:
             raise ValueError("收藏夹不存在")
         # 内容审核：更新的名称 / 描述（命中违规即拒绝）
-        from app.services.audit import audit_text
+        from app.services.audit import audit_text, resolve_user_risk
 
+        risk = await resolve_user_risk(self.session, self.actor_mid, "folder")
         if name is not None:
             final_name = name.strip() or "未命名收藏夹"
-            name_res = audit_text(final_name, check_link=False)
+            name_res = audit_text(final_name, risk=risk, check_link=False)
             if name_res.rejected:
                 raise ValueError(f"收藏夹名称未通过审核：{name_res.reason}")
             row.name = final_name
         if description is not None:
             if description:
-                desc_res = audit_text(description)
+                desc_res = audit_text(description, risk=risk)
                 if desc_res.rejected:
                     raise ValueError(f"收藏夹描述未通过审核：{desc_res.reason}")
             row.description = description or None

@@ -59,7 +59,7 @@ def test_high_risk_word_rejected():
     assert result.rejected
     assert result.decision == AuditDecision.REJECT
     # 库内命中词存原文（供审核 / 审计）
-    assert result.hit_words[WordLevel.HIGH] == ["诈骗"]
+    assert list(result.hit_words.value_of(WordLevel.HIGH) or ()) == ["诈骗"]
     # 对外 reason 已打码，不含原文
     assert "诈*" in result.reason
     assert "诈骗" not in result.reason
@@ -69,7 +69,7 @@ def test_medium_word_needs_manual():
     result = audit_text("欢迎来看我的广告")
     assert result.need_manual
     assert result.decision == AuditDecision.AUDIT
-    assert "广告" in result.hit_words[WordLevel.MEDIUM]
+    assert "广告" in (result.hit_words.value_of(WordLevel.MEDIUM) or ())
 
 
 def test_strict_user_medium_becomes_reject():
@@ -89,7 +89,7 @@ def test_low_word_only_recorded_for_normal_user():
     """普通用户命中低风险词：仅记录，判定仍通过。"""
     result = audit_text("口水词")
     assert result.passed
-    assert "口水词" in result.hit_words[WordLevel.LOW]
+    assert "口水词" in (result.hit_words.value_of(WordLevel.LOW) or ())
 
 
 def test_reload_words_takes_effect():
@@ -144,7 +144,7 @@ def test_category_high_word_rejected(words_dir):
 
     result = audit_text("这条含某个涉政演示词")
     assert result.rejected
-    assert result.hit_categories.get("涉政类") == ["某个涉政演示词"]
+    assert list(result.hit_categories.value_of("涉政类") or ()) == ["某个涉政演示词"]
     assert "涉政类" in result.reason
 
     word_filter.load(force=True)  # 恢复
@@ -157,7 +157,7 @@ def test_category_default_medium_needs_manual(words_dir):
 
     result = audit_text("这条含某引流词")
     assert result.need_manual
-    assert result.hit_categories.get("广告类") == ["某引流词"]
+    assert list(result.hit_categories.value_of("广告类") or ()) == ["某引流词"]
     assert "广告类" in result.reason
 
     word_filter.load(force=True)
@@ -274,3 +274,145 @@ async def test_notice_excerpt_masked(monkeypatch):
     assert "诈*" in body  # 摘录里的敏感词已打码
     assert "诈骗" not in body  # 不得出现完整敏感词
     assert "这是一个诈*网站" in body
+
+
+# ---------------------------------------------------------------------------
+# C 组：用户风控装配（risk.py）与私信 / 话题的判定映射
+# ---------------------------------------------------------------------------
+
+
+class _FakeResult:
+    def __init__(self, rows):
+        self._rows = list(rows)
+
+    def all(self):
+        return self._rows
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+
+class _FakeRiskSession:
+    """按调用顺序返回封禁行 / 作者质量行，不依赖真实 DB。"""
+
+    def __init__(self, bans=(), quality=None, ban_first=True):
+        self.bans = list(bans)
+        self.quality = quality
+        self.ban_first = ban_first
+        self._calls = 0
+
+    async def exec(self, _stmt):
+        self._calls += 1
+        if self.ban_first and self._calls == 1:
+            return _FakeResult(self.bans)
+        if not self.ban_first and self._calls == 2:
+            return _FakeResult(self.bans)
+        return _FakeResult([self.quality] if self.quality else [])
+
+
+def _ban(services, *, banned_until=None):
+    from app.models.db.ban_tbl import UserBan
+    from app.models.enums import BanDurationTypeEnum, BanStatusEnum
+
+    return UserBan(
+        mid=430001,
+        ban_services=services,
+        reason="测试封禁",
+        duration_type=BanDurationTypeEnum.PERMANENT,
+        banned_until=banned_until,
+        operator_mid=1,
+        status=BanStatusEnum.ACTIVE,
+    )
+
+
+def _quality(*, violations=0, level=0):
+    from app.models.db.moment_tbl import MomentAuthorQuality
+
+    return MomentAuthorQuality(
+        mid=430001, violationCount=violations, currentLevel=level
+    )
+
+
+async def test_resolve_user_risk_active_dm_ban():
+    from app.services.audit.risk import clear_risk_cache, resolve_user_risk
+
+    clear_risk_cache()
+    risk = await resolve_user_risk(
+        _FakeRiskSession(bans=[_ban(["dm"])], quality=_quality()), 430001, "dm"
+    )
+    assert risk.is_banned and risk.strict
+    clear_risk_cache()
+
+
+async def test_resolve_user_risk_expired_ban_ignored():
+    from datetime import datetime, timedelta
+
+    from app.services.audit.risk import clear_risk_cache, resolve_user_risk
+
+    clear_risk_cache()
+    risk = await resolve_user_risk(
+        _FakeRiskSession(
+            bans=[_ban(["comment"], banned_until=datetime.now() - timedelta(days=1))],
+            quality=_quality(),
+        ),
+        430001,
+        "comment",
+    )
+    assert not risk.is_banned
+    clear_risk_cache()
+
+
+async def test_resolve_user_risk_violations_and_low_level():
+    from app.services.audit.risk import clear_risk_cache, resolve_user_risk
+
+    clear_risk_cache()
+    risk = await resolve_user_risk(
+        _FakeRiskSession(quality=_quality(violations=3, level=2), ban_first=False),
+        430001,
+        "profile",
+    )
+    assert risk.violation_count == 3 and risk.is_low_level and risk.strict
+    clear_risk_cache()
+
+
+async def test_resolve_user_risk_unknown_level_not_strict():
+    from app.services.audit.risk import clear_risk_cache, resolve_user_risk
+
+    clear_risk_cache()
+    risk = await resolve_user_risk(
+        _FakeRiskSession(quality=_quality(violations=1, level=0), ban_first=False),
+        430001,
+        "topic",
+    )
+    assert not risk.is_low_level and not risk.strict
+    clear_risk_cache()
+
+
+async def test_resolve_user_risk_cache_and_clear():
+    from app.services.audit.risk import clear_risk_cache, resolve_user_risk
+
+    clear_risk_cache()
+    session = _FakeRiskSession(bans=[_ban(["dm"])], quality=_quality())
+    first = await resolve_user_risk(session, 430001, "dm")
+    assert first.is_banned
+    # 第二次命中缓存，不再查库
+    calls_after_first = session._calls
+    cached = await resolve_user_risk(session, 430001, "dm")
+    assert cached is first and session._calls == calls_after_first
+    clear_risk_cache()
+    await resolve_user_risk(session, 430001, "dm")
+    assert session._calls > calls_after_first
+    clear_risk_cache()
+
+
+def test_dm_and_topic_decision_mapping_with_risk():
+    """私信 / 话题共用同一引擎：高危 REJECT，封禁用户中危也升 REJECT。"""
+    high = audit_text("这是一条诈骗私信")
+    assert high.rejected
+
+    banned = UserRisk(is_banned=True)
+    medium = audit_text("欢迎来看广告", risk=banned)
+    assert medium.rejected
+
+    normal = audit_text("欢迎来看广告")
+    assert normal.need_manual

@@ -400,8 +400,12 @@ class CommentService:
 
         # ---- 内容审核（统一引擎）：REJECT 直接 rejected / AUDIT 置 auditing / PASS 展示 ----
         from app.services.audit import audit_text as audit_engine_text
+        from app.services.audit import resolve_user_risk
 
-        audit_result = audit_engine_text(message)
+        audit_result = audit_engine_text(
+            message,
+            risk=await resolve_user_risk(session, mid, "comment"),
+        )
         if audit_result.rejected:
             audit_state = ResourceAuditStatusEnum.REJECTED
         elif audit_result.need_manual:

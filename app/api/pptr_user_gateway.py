@@ -56,7 +56,7 @@ from app.models.schemas.follow import (
     FollowRelationResp,
 )
 from app.models.str_int import StrInt
-from app.services.audit import audit_text
+from app.services.audit import audit_text, resolve_user_risk
 from app.services.infrastructure import jwt_service
 from app.services.moment.moment_feed import MomentFeedService
 from app.services.user import casdoor_service, deactivation_service
@@ -323,14 +323,15 @@ async def update_user_info(
         raise HTTPException(status_code=422, detail="昵称需为 2-24 个字！")
 
     # 内容审核：昵称 / 签名（文字内容过统一审核引擎；命中即拒绝，detail 已脱敏）
+    risk = await resolve_user_risk(session, user.mid, "profile")
     if params.uname:
-        uname_res = audit_text(params.uname, check_link=False)
+        uname_res = audit_text(params.uname, risk=risk, check_link=False)
         if uname_res.rejected:
             raise HTTPException(
                 status_code=422, detail=f"昵称未通过审核：{uname_res.reason}"
             )
     if params.usersign:
-        sign_res = audit_text(params.usersign)
+        sign_res = audit_text(params.usersign, risk=risk)
         if sign_res.rejected:
             raise HTTPException(
                 status_code=422, detail=f"签名未通过审核：{sign_res.reason}"

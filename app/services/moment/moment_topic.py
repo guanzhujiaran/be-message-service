@@ -40,6 +40,7 @@ from app.models.schemas.moment import (
     MomentTopicSquareResp,
 )
 from app.models.schemas.user_brief import UserBriefOut
+from app.services.audit import audit_text, resolve_user_risk, send_audit_notice
 from app.services.common.daily_limit import count_created_today
 from app.services.moment.edgerank import TOPIC_SQUARE_PROFILE, compute_topic_score
 from app.services.user.account import PptrUser
@@ -318,18 +319,42 @@ class MomentTopicService:
         # 话题每日创建上限（2.58.0）：超限拒绝不落库
         await _check_topic_daily_create_limit(session, mid)
 
+        # 统一审核：名称 + 描述一起判；高危直接驳回，中危/正常仍先审后发（AUDITING）
+        audit_result = audit_text(
+            f"{topic_name}\n{req.topicDesc or ''}",
+            risk=await resolve_user_risk(session, mid, "topic"),
+        )
+        rejected = audit_result.rejected
         topic = TMomentTopic(
             topicId=await generate_topic_id(),
             topicName=topic_name,
             topicCover=req.topicCover,
             topicDesc=req.topicDesc,
             creatorMid=mid,
-            auditStatus=ResourceAuditStatusEnum.AUDITING,
+            auditStatus=(
+                ResourceAuditStatusEnum.REJECTED
+                if rejected
+                else ResourceAuditStatusEnum.AUDITING
+            ),
+            auditRejectReason=audit_result.reason or None if rejected else None,
             pubTime=None,
         )
         session.add(topic)
         await session.commit()
         await session.refresh(topic)
+
+        # 通知是弱依赖：发送失败不阻断话题创建
+        if rejected or audit_result.need_manual:
+            try:
+                await send_audit_notice(
+                    mid,
+                    audit_result,
+                    subject_label="话题",
+                    content_excerpt=f"{topic_name} {req.topicDesc or ''}".strip(),
+                )
+            except Exception as e:
+                logger.warning(f"话题审核通知投递失败（弱依赖，已忽略）: {e}")
+
         return MomentTopicCreateResp(
             topicId=topic.topicId,
             topicName=topic.topicName,

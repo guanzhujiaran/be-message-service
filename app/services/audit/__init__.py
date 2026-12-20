@@ -26,7 +26,12 @@ from app.services.audit.engine import (
 )
 from app.services.audit.link_checker import LinkCheckResult, check_links, extract_urls
 from app.services.audit.mask import mask_hits_by_category, mask_text, mask_word
-from app.services.audit.notify import DEFAULT_REJECT_TITLE, send_audit_notice
+from app.services.audit.notify import (
+    DEFAULT_REJECT_TITLE,
+    send_audit_notice,
+    send_audit_result_notice,
+)
+from app.services.audit.risk import clear_risk_cache, resolve_user_risk
 from app.services.audit.word_filter import (
     WHITELIST_FILE,
     WORDS_DIR,
@@ -48,11 +53,14 @@ __all__ = [
     "WordLevel",
     "audit_text",
     "check_links",
+    "clear_risk_cache",
     "extract_urls",
     "load_whitelist",
     "mask_hits_by_category",
     "mask_text",
     "mask_word",
+    "resolve_user_risk",
     "send_audit_notice",
+    "send_audit_result_notice",
     "word_filter",
 ]

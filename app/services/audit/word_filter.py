@@ -325,7 +325,7 @@ class WordFilter:
                 if category in seen_categories:
                     continue  # 同分类以首次出现为准（categories/ 优先于根）
                 seen_categories.add(category)
-                level = _level_from_name(levels.get(category, "medium"))
+                level = _level_from_name(levels.value_of(category) or "medium")
                 trie = Trie()
                 words = [
                     w
